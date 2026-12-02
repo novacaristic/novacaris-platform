@@ -1,0 +1,333 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NovaCarïs EHR</title>
+<style>
+:root{--navy:#0D2A4A;--navy2:#163B63;--gold:#D8A126;--orange:#E57F2C;--bg:#F5F6F8;--card:#fff;--ink:#14202E;--muted:#5B6878;--line:#DDE2E8;--ok:#1F7A4D;--warn:#B25E09;--bad:#B3261E;--focus:#2B6CB0}
+*{box-sizing:border-box}
+body{margin:0;font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:var(--ink);background:var(--bg)}
+header{background:var(--navy);color:#fff;padding:10px 16px;display:flex;align-items:center;gap:16px;flex-wrap:wrap}
+.brand{font-weight:700;font-size:18px;letter-spacing:.2px}.brand .ii{color:var(--gold)}.brand small{font-weight:400;opacity:.75;font-size:12px;margin-left:6px}
+nav{display:flex;gap:4px;flex-wrap:wrap;flex:1}
+nav a{color:#fff;text-decoration:none;padding:6px 10px;border-radius:6px;opacity:.85}
+nav a[aria-current=page]{background:var(--navy2);opacity:1;box-shadow:inset 0 -2px 0 var(--gold)}
+.who{font-size:13px;opacity:.85}
+main{max-width:1040px;margin:0 auto;padding:20px 16px 48px}
+footer{text-align:center;color:var(--muted);font-size:12px;padding:16px}
+h1{font-size:22px;margin:0 0 4px}h2{font-size:17px;margin:0 0 10px}
+.sub{color:var(--muted);margin:0 0 16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px;margin-bottom:14px}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.spacer{flex:1}
+button,.btn{font:inherit;border:1px solid var(--navy);background:var(--navy);color:#fff;padding:8px 14px;border-radius:8px;cursor:pointer}
+button.secondary{background:#fff;color:var(--navy)}
+button.gold{background:var(--gold);border-color:var(--gold);color:var(--navy);font-weight:600}
+button.danger{background:#fff;color:var(--bad);border-color:var(--bad)}
+button:disabled{opacity:.5;cursor:not-allowed}
+button:focus-visible,a:focus-visible,input:focus-visible,textarea:focus-visible{outline:3px solid var(--focus);outline-offset:2px}
+input,textarea{font:inherit;width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:8px;background:#fff;color:var(--ink)}
+textarea{min-height:92px;resize:vertical}
+label{font-weight:600;display:block;margin:10px 0 4px}
+.hint{color:var(--muted);font-size:13px;font-weight:400}
+table{width:100%;border-collapse:collapse}
+th,td{text-align:left;padding:10px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-size:12px;text-transform:uppercase;letter-spacing:.4px;color:var(--muted)}
+tr.click{cursor:pointer}tr.click:hover{background:#F0F4F9}
+.chip{display:inline-block;font-size:12px;padding:2px 8px;border-radius:999px;border:1px solid currentColor;white-space:nowrap}
+.s-draft{color:var(--muted)}.s-submitted_for_review{color:var(--focus)}.s-changes_requested{color:var(--warn)}.s-approved{color:var(--ok)}
+.ai{color:var(--orange)}
+.banner{padding:10px 12px;border-radius:8px;margin:10px 0;border:1px solid}
+.banner.warn{background:#FFF6E8;border-color:#F0C27A}.banner.err{background:#FDECEA;border-color:#F2B8B5}.banner.info{background:#EEF4FB;border-color:#B9D0EA}
+.empty{color:var(--muted);text-align:center;padding:24px}
+.signin{max-width:420px;margin:12vh auto;text-align:center}
+.mono{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+@media (max-width:720px){.grid2{grid-template-columns:1fr}.who,.brand small{display:none}header{gap:8px}main > .row{margin-bottom:12px}.hide-sm{display:none}th,td{padding:8px 4px}}
+dialog{border:none;border-radius:12px;padding:0;max-width:520px;width:calc(100% - 32px)}
+dialog::backdrop{background:rgba(13,42,74,.45)}
+dialog .card{margin:0;border:none}
+#toast{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);background:var(--navy);color:#fff;padding:10px 16px;border-radius:8px;display:none;z-index:9}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">NovaCar<span class="ii">ï</span>s EHR<small>by Pascal</small></div>
+  <nav id="nav" hidden aria-label="Main">
+    <a href="#/clients" data-tab="clients">Clients</a>
+    <a href="#/review" data-tab="review" id="navReview" hidden>Review queue</a>
+    <a href="#/calls" data-tab="calls">CareCall</a>
+  </nav>
+  <span class="who" id="who"></span>
+  <button class="secondary" id="signOut" hidden>Sign out</button>
+</header>
+<main id="app" aria-live="polite"></main>
+<footer>a DEGOH company · Do not enter client information on shared or public computers.</footer>
+<div id="toast" role="status"></div>
+<dialog id="dlg"><div class="card" id="dlgBody"></div></dialog>
+
+<script>
+"use strict";
+const $ = (s, el = document) => el.querySelector(s);
+const app = $("#app");
+const render = (...kids) => app.replaceChildren(...kids.flat().filter(k => k != null && k !== false));
+let config = null, me = null, tokens = null;
+
+/* ---------- tiny DOM helper (always textContent; never innerHTML with data) ---------- */
+function h(tag, attrs = {}, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === false || v == null) continue;
+    if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (k === "class") el.className = v;
+    else el.setAttribute(k, v === true ? "" : String(v));
+  }
+  for (const kid of kids.flat()) if (kid != null && kid !== false) el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+  return el;
+}
+function toast(msg) { const t = $("#toast"); t.textContent = msg; t.style.display = "block"; clearTimeout(toast.t); toast.t = setTimeout(() => t.style.display = "none", 3200); }
+const fmt = iso => iso ? new Date(iso).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : "";
+const STATUS = { draft: "Draft", submitted_for_review: "Awaiting review", changes_requested: "Changes requested", approved: "Approved" };
+const chip = s => h("span", { class: "chip s-" + s }, STATUS[s] || s);
+const ERR = {
+  POLICY_DENIED: "You don't have permission to do that.", SELF_APPROVAL_FORBIDDEN: "You can't approve your own note.",
+  NOTE_VERSION_CONFLICT: "Someone else changed this note. Reload and try again.", SCRIBE_OUTPUT_INVALID: "NovaClerk couldn't produce a usable draft. Try rewording your observations.",
+  OBSERVATIONS_REQUIRED: "Add a few sentences of observations first.", AUTHENTICATION_REQUIRED: "Your session ended. Please sign in again.",
+  REVIEW_NOTE_REQUIRED: "Add a short review comment.", CLIENT_LABEL_INVALID: "Enter 2–80 characters.", SCRIBE_UNAVAILABLE: "NovaClerk is unavailable right now.",
+};
+function errText(code) { if (!code) return "Something went wrong."; if (code.startsWith("COMPLIANCE_BLOCKED")) return "Every S.I.R.P. section needs at least a sentence before you submit."; return ERR[code] || code.replace(/_/g, " ").toLowerCase(); }
+
+/* ---------- Cognito managed login (authorization code + PKCE) ---------- */
+const b64url = buf => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const rand = n => b64url(crypto.getRandomValues(new Uint8Array(n)));
+const store = { get(k) { try { return sessionStorage.getItem(k); } catch { return null; } }, set(k, v) { try { sessionStorage.setItem(k, v); } catch {} }, del(k) { try { sessionStorage.removeItem(k); } catch {} } };
+function jwtExp(t) { try { return JSON.parse(atob(t.split(".")[1].replace(/-/g, "+").replace(/_/g, "/"))).exp * 1000; } catch { return 0; } }
+
+async function signIn() {
+  const verifier = rand(48), state = rand(16);
+  store.set("pkce", JSON.stringify({ verifier, state }));
+  const challenge = b64url(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)));
+  const q = new URLSearchParams({ response_type: "code", client_id: config.clientId, redirect_uri: config.redirectUri, scope: "openid email profile", state, code_challenge: challenge, code_challenge_method: "S256" });
+  location.assign(config.cognitoDomain + "/oauth2/authorize?" + q);
+}
+async function tokenRequest(params) {
+  const r = await fetch(config.cognitoDomain + "/oauth2/token", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ client_id: config.clientId, ...params }) });
+  if (!r.ok) throw new Error("TOKEN_EXCHANGE_FAILED");
+  return r.json();
+}
+async function finishSignInIfReturning() {
+  const q = new URLSearchParams(location.search);
+  if (!q.get("code")) return;
+  const saved = JSON.parse(store.get("pkce") || "null"); store.del("pkce");
+  history.replaceState(null, "", location.pathname + location.hash);
+  if (!saved || saved.state !== q.get("state")) throw new Error("SIGN_IN_STATE_MISMATCH");
+  saveTokens(await tokenRequest({ grant_type: "authorization_code", code: q.get("code"), redirect_uri: config.redirectUri, code_verifier: saved.verifier }));
+}
+function saveTokens(t) { tokens = { access: t.access_token, refresh: t.refresh_token || tokens?.refresh, exp: jwtExp(t.access_token) }; store.set("tok", JSON.stringify(tokens)); }
+async function accessToken() {
+  if (!tokens) return null;
+  if (Date.now() < tokens.exp - 60000) return tokens.access;
+  if (!tokens.refresh) return null;
+  try { saveTokens(await tokenRequest({ grant_type: "refresh_token", refresh_token: tokens.refresh })); return tokens.access; } catch { return null; }
+}
+function signOut() {
+  store.del("tok"); tokens = null;
+  location.assign(config.cognitoDomain + "/logout?" + new URLSearchParams({ client_id: config.clientId, logout_uri: config.redirectUri }));
+}
+
+/* ---------- API ---------- */
+async function api(method, path, body) {
+  const token = await accessToken();
+  if (!token) { renderSignIn(); throw new Error("AUTHENTICATION_REQUIRED"); }
+  const isPost = method === "POST"; // the server requires JSON on every POST, even ones with no fields
+  const r = await fetch(path, { method, headers: { authorization: "Bearer " + token, ...(isPost ? { "content-type": "application/json" } : {}) }, body: isPost ? JSON.stringify(body ?? {}) : undefined });
+  const data = await r.json().catch(() => ({}));
+  if (r.status === 401) { store.del("tok"); tokens = null; renderSignIn("Your session ended. Please sign in again."); throw new Error("AUTHENTICATION_REQUIRED"); }
+  if (!r.ok) throw Object.assign(new Error(data.error || "REQUEST_FAILED"), { code: data.error });
+  return data;
+}
+async function guarded(btn, fn) {
+  if (btn) btn.disabled = true;
+  try { return await fn(); } catch (e) { if (e.message !== "AUTHENTICATION_REQUIRED") toast(errText(e.code || e.message)); }
+  finally { if (btn) btn.disabled = false; }
+}
+
+/* ---------- screens ---------- */
+function renderSignIn(msg) {
+  $("#nav").hidden = true; $("#signOut").hidden = true; $("#who").textContent = "";
+  render(h("div", { class: "card signin" },
+    h("h1", {}, "Staff sign in"),
+    h("p", { class: "sub" }, "Sign in with your NovaCarïs account. You'll be asked for the code from your authenticator app."),
+    msg ? h("div", { class: "banner warn" }, msg) : null,
+    h("button", { class: "gold", onclick: signIn }, "Sign in")));
+}
+function setTab(tab) { document.querySelectorAll("#nav a").forEach(a => { if (a.dataset.tab === tab) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); }); }
+
+async function screenClients() {
+  setTab("clients");
+  const { items } = await api("GET", "/api/records/cases");
+  const canAdd = me.role === "supervisor" || me.role === "administrator" || me.role === "owner";
+  const filter = h("input", { type: "search", placeholder: "Search clients", "aria-label": "Search clients" });
+  const tbody = h("tbody");
+  const draw = () => {
+    const q = filter.value.trim().toLowerCase();
+    const rows = items.filter(c => c.clientLabel.toLowerCase().includes(q));
+    tbody.replaceChildren(...(rows.length ? rows.map(c => h("tr", { class: "click", tabindex: 0, onclick: () => location.hash = "#/client/" + c.id, onkeydown: e => e.key === "Enter" && (location.hash = "#/client/" + c.id) },
+      h("td", {}, h("strong", {}, c.clientLabel)), h("td", {}, c.status === "active" ? "Active" : "Closed"),
+      h("td", {}, c.openNotes ? String(c.openNotes) : "—"), h("td", { class: "hide-sm" }, fmt(c.createdAt)))) : [h("tr", {}, h("td", { colspan: 4, class: "empty" }, items.length ? "No clients match." : "No clients yet."))]));
+  };
+  filter.addEventListener("input", draw); draw();
+  render(
+    h("div", { class: "row" }, h("div", {}, h("h1", {}, "Clients"), h("p", { class: "sub" }, items.length + " in your agency")), h("div", { class: "spacer" }),
+      canAdd ? h("button", { class: "gold", onclick: addClientDialog }, "Add client") : null),
+    h("div", { class: "card" }, filter, h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Client"), h("th", {}, "Status"), h("th", {}, "Open notes"), h("th", { class: "hide-sm" }, "Added"))), tbody)));
+}
+function addClientDialog() {
+  const input = h("input", { id: "clientLabel", maxlength: 80, placeholder: "e.g. J.D. · MRN 1042", autocomplete: "off" });
+  const save = h("button", { class: "gold", onclick: () => guarded(save, async () => { const { item } = await api("POST", "/api/records/cases", { clientLabel: input.value }); $("#dlg").close(); location.hash = "#/client/" + item.id; }) }, "Add client");
+  openDialog(h("h2", {}, "Add client"), h("label", { for: "clientLabel" }, "Client label ", h("span", { class: "hint" }, "Initials and record number are enough. Keep full details in the face sheet.")), input,
+    h("div", { class: "row", style: "margin-top:14px" }, h("div", { class: "spacer" }), h("button", { class: "secondary", onclick: () => $("#dlg").close() }, "Cancel"), save));
+  input.focus();
+}
+function openDialog(...kids) { $("#dlgBody").replaceChildren(...kids); $("#dlg").showModal(); }
+
+async function screenClient(caseId) {
+  setTab("clients");
+  const [{ items: cases }, { items: notes }] = await Promise.all([api("GET", "/api/records/cases"), api("GET", "/api/records/cases/" + caseId + "/notes")]);
+  const c = cases.find(x => x.id === caseId);
+  if (!c) { render(h("div", { class: "card empty" }, "Client not found.")); return; }
+  const scribe = config.scribeEnabled === "true" ? (() => {
+    const obs = h("textarea", { id: "obs", maxlength: 12000, placeholder: "Type what happened in your own words: what you saw, what you did, how the client responded, what's next." });
+    const go = h("button", { class: "gold", onclick: () => guarded(go, async () => {
+      go.textContent = "NovaClerk is drafting…";
+      try { const r = await api("POST", "/api/scribe/drafts", { caseId, observations: obs.value }); toast(r.sectionsNeedingStaff.length ? "Draft ready. Some sections need you to fill them in." : "Draft ready. Review every line before submitting."); location.hash = "#/note/" + r.item.id; }
+      finally { go.textContent = "Draft with NovaClerk"; }
+    }) }, "Draft with NovaClerk");
+    return h("div", { class: "card" }, h("h2", {}, "NovaClerk scribe"), h("p", { class: "sub" }, "NovaClerk turns your rough observations into a S.I.R.P. draft. It only uses what you write. You review and sign."),
+      h("label", { for: "obs" }, "Observations"), obs, h("div", { class: "row", style: "margin-top:10px" }, go));
+  })() : null;
+  render(
+    h("p", {}, h("a", { href: "#/clients" }, "← All clients")),
+    h("div", { class: "row" }, h("div", {}, h("h1", {}, c.clientLabel), h("p", { class: "sub" }, (c.status === "active" ? "Active" : "Closed") + " · added " + fmt(c.createdAt))), h("div", { class: "spacer" }),
+      c.status === "active" ? h("button", { onclick: () => location.hash = "#/new/" + caseId }, "New progress note") : null),
+    scribe,
+    h("div", { class: "card" }, h("h2", {}, "Progress notes"),
+      notes.length ? h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Updated"), h("th", {}, "Status"), h("th", { class: "hide-sm" }, "Author"), h("th", {}, "Source"))),
+        h("tbody", {}, notes.map(n => h("tr", { class: "click", tabindex: 0, onclick: () => location.hash = "#/note/" + n.id, onkeydown: e => e.key === "Enter" && (location.hash = "#/note/" + n.id) },
+          h("td", {}, fmt(n.updatedAt)), h("td", {}, chip(n.status)), h("td", { class: "hide-sm mono" }, n.authorReference === me.reference ? "You" : n.authorReference.slice(0, 8)),
+          h("td", {}, n.source === "ai_assisted" ? h("span", { class: "chip ai" }, "NovaClerk draft") : "Staff")))))
+        : h("div", { class: "empty" }, "No notes yet.")));
+}
+
+const SECTIONS = [["situation", "Situation", "Why the service happened and what was going on."], ["intervention", "Intervention", "What you did: skills, support, referrals."], ["response", "Response", "How the client responded, in observable terms."], ["plan", "Plan", "Next steps, follow-up, and who is responsible."]];
+
+async function screenNote(noteId, newCaseId) {
+  setTab("clients");
+  let note = null;
+  if (noteId) note = (await api("GET", "/api/records/notes/" + noteId)).item;
+  const caseId = note ? note.caseId : newCaseId;
+  const mine = !note || note.authorReference === me.reference;
+  const editable = mine && (!note || note.status === "draft" || note.status === "changes_requested");
+  const fields = {};
+  const form = SECTIONS.map(([k, label, hint]) => {
+    const ta = h("textarea", { id: "f-" + k, maxlength: 5000, readonly: !editable });
+    ta.value = note ? note.content[k] : "";
+    fields[k] = ta;
+    return h("div", {}, h("label", { for: "f-" + k }, label + " ", h("span", { class: "hint" }, hint)), ta);
+  });
+  const content = () => Object.fromEntries(SECTIONS.map(([k]) => [k, fields[k].value]));
+  const save = h("button", { class: "secondary", onclick: () => guarded(save, async () => {
+    if (!note) { const r = await api("POST", "/api/workspace/notes", { caseId, source: "human", content: content() }); toast("Draft saved."); location.hash = "#/note/" + r.item.id; }
+    else { const r = await api("POST", "/api/records/notes/" + note.id + "/revise", { content: content(), version: note.version }); toast("Draft saved."); note = r.item; screenNote(note.id); }
+  }) }, "Save draft");
+  const submit = h("button", { class: "gold", onclick: () => guarded(submit, async () => {
+    if (!note) { toast("Save the draft first."); return; }
+    if (SECTIONS.some(([k]) => fields[k].value.trim() !== note.content[k])) { const r = await api("POST", "/api/records/notes/" + note.id + "/revise", { content: content(), version: note.version }); note = r.item; }
+    await api("POST", "/api/workspace/notes/" + note.id + "/submit"); toast("Sent for supervisor review."); screenNote(note.id);
+  }) }, "Submit for review");
+  const audit = h("div");
+  const showAudit = h("button", { class: "secondary", onclick: () => guarded(showAudit, async () => {
+    const { items } = await api("GET", "/api/workspace/notes/" + note.id + "/audit");
+    audit.replaceChildren(h("table", {}, h("tbody", {}, items.map(e => h("tr", {}, h("td", {}, fmt(e.occurredAt)), h("td", {}, e.action.replace(/_/g, " ")), h("td", { class: "mono" }, e.actorReference === me.reference ? "You" : e.actorReference.slice(0, 8)))))));
+    showAudit.remove();
+  }) }, "Show history");
+  render(
+    h("p", {}, h("a", { href: "#/client/" + caseId }, "← Back to client")),
+    h("div", { class: "row" }, h("h1", {}, note ? "Progress note" : "New progress note"), note ? chip(note.status) : null, note?.source === "ai_assisted" ? h("span", { class: "chip ai" }, "NovaClerk draft") : null),
+    note?.source === "ai_assisted" && editable ? h("div", { class: "banner info" }, "NovaClerk wrote this draft from your observations. Check every line, fix anything that isn't accurate, and complete sections marked “Not documented”.") : null,
+    note?.status === "changes_requested" ? h("div", { class: "banner warn" }, h("strong", {}, "Supervisor asked for changes: "), note.reviewNote || "") : null,
+    note?.status === "approved" ? h("div", { class: "banner info" }, "Approved" + (note.reviewNote ? ": " + note.reviewNote : ".")) : null,
+    editable && note?.complianceBlockers?.length ? h("div", { class: "banner warn" }, "Still needed before submitting: " + note.complianceBlockers.map(b => b.split(":")[1].toLowerCase()).join(", ")) : null,
+    h("div", { class: "card" }, form, editable ? h("div", { class: "row", style: "margin-top:14px" }, h("div", { class: "spacer" }), save, submit) : null),
+    note ? h("div", { class: "card" }, h("h2", {}, "History"), showAudit, audit) : null);
+}
+
+async function screenReview(openId) {
+  setTab("review");
+  const { items } = await api("GET", "/api/records/review-queue");
+  if (openId) {
+    const it = items.find(i => i.note.id === openId);
+    if (!it) { location.hash = "#/review"; return; }
+    const comment = h("textarea", { id: "rv", maxlength: 2000, placeholder: "Required. e.g. “Meets standards.” or what needs to change." });
+    const act = decision => guarded(null, async () => { if (!comment.value.trim()) { toast(ERR.REVIEW_NOTE_REQUIRED); comment.focus(); return; } await api("POST", "/api/workspace/notes/" + it.note.id + "/review", { decision, note: comment.value }); toast(decision === "approve" ? "Note approved." : "Sent back to staff."); location.hash = "#/review"; });
+    render(h("p", {}, h("a", { href: "#/review" }, "← Review queue")),
+      h("div", { class: "row" }, h("h1", {}, it.clientLabel), it.note.source === "ai_assisted" ? h("span", { class: "chip ai" }, "NovaClerk draft") : null),
+      h("p", { class: "sub" }, "Submitted " + fmt(it.note.updatedAt) + " by " + it.note.authorReference.slice(0, 8)),
+      h("div", { class: "card" }, SECTIONS.map(([k, label]) => h("div", {}, h("label", {}, label), h("p", { style: "margin:0;white-space:pre-wrap" }, it.note.content[k])))),
+      h("div", { class: "card" }, h("label", { for: "rv" }, "Review comment"), comment,
+        h("div", { class: "row", style: "margin-top:12px" }, h("div", { class: "spacer" }), h("button", { class: "danger", onclick: () => act("request_changes") }, "Request changes"), h("button", { class: "gold", onclick: () => act("approve") }, "Approve"))));
+    return;
+  }
+  render(h("h1", {}, "Review queue"), h("p", { class: "sub" }, "Notes from your team waiting for supervisor sign-off. Your own notes don't appear here."),
+    h("div", { class: "card" }, items.length ? h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Client"), h("th", {}, "Submitted"), h("th", {}, "Source"))),
+      h("tbody", {}, items.map(i => h("tr", { class: "click", tabindex: 0, onclick: () => location.hash = "#/review/" + i.note.id, onkeydown: e => e.key === "Enter" && (location.hash = "#/review/" + i.note.id) },
+        h("td", {}, h("strong", {}, i.clientLabel)), h("td", {}, fmt(i.note.updatedAt)), h("td", {}, i.note.source === "ai_assisted" ? h("span", { class: "chip ai" }, "NovaClerk") : "Staff")))))
+      : h("div", { class: "empty" }, "Nothing waiting. Nice work.")));
+}
+
+async function screenCalls() {
+  setTab("calls");
+  const { items } = await api("GET", "/api/records/calls");
+  const open = items.filter(c => !c.callbackCompletedAt).length;
+  render(h("h1", {}, "CareCall"), h("p", { class: "sub" }, open ? open + " caller" + (open === 1 ? "" : "s") + " waiting for a call back" : "Everyone has been called back."),
+    h("div", { class: "card" }, items.length ? h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Received"), h("th", {}, "Caller"), h("th", { class: "hide-sm" }, "Voicemail"), h("th", {}, "Call back"))),
+      h("tbody", {}, items.map(c => {
+        const done = h("button", { class: "secondary", onclick: () => guarded(done, async () => { await api("POST", "/api/records/calls/" + encodeURIComponent(c.callSid) + "/callback"); toast("Marked as called back."); screenCalls(); }) }, "Mark called back");
+        return h("tr", {}, h("td", {}, fmt(c.receivedAt)), h("td", {}, h("a", { href: "tel:" + c.fromNumber }, c.fromNumber)),
+          h("td", { class: "hide-sm" }, c.hasVoicemail ? (c.voicemailSeconds ?? 0) + " sec" : "None"),
+          h("td", {}, c.callbackCompletedAt ? h("span", { class: "chip s-approved" }, "Done " + fmt(c.callbackCompletedAt)) : done));
+      }))) : h("div", { class: "empty" }, "No calls yet.")),
+    h("p", { class: "hint" }, "Listen to voicemails in your Twilio console. Audio is not stored in NovaCarïs."));
+}
+
+/* ---------- router ---------- */
+async function route() {
+  if (!tokens) return renderSignIn();
+  const parts = location.hash.replace(/^#\/?/, "").split("/");
+  render(h("div", { class: "empty" }, "Loading…"));
+  try {
+    if (parts[0] === "client" && parts[1]) await screenClient(parts[1]);
+    else if (parts[0] === "note" && parts[1]) await screenNote(parts[1]);
+    else if (parts[0] === "new" && parts[1]) await screenNote(null, parts[1]);
+    else if (parts[0] === "review" && me.canReview) await screenReview(parts[1]);
+    else if (parts[0] === "calls") await screenCalls();
+    else await screenClients();
+  } catch (e) { if (e.message !== "AUTHENTICATION_REQUIRED") render(h("div", { class: "banner err" }, errText(e.code || e.message))); }
+}
+async function start() {
+  try { config = await (await fetch("/config.json")).json(); } catch { render(h("div", { class: "banner err" }, "Couldn't load settings.")); return; }
+  try { await finishSignInIfReturning(); } catch (e) { return renderSignIn("Sign-in didn't complete. Please try again."); }
+  tokens = tokens || JSON.parse(store.get("tok") || "null");
+  if (!tokens || !(await accessToken())) return renderSignIn();
+  try { me = (await api("GET", "/api/records/me")).item; } catch { return; }
+  $("#nav").hidden = false; $("#signOut").hidden = false; $("#navReview").hidden = !me.canReview;
+  $("#who").textContent = me.role.charAt(0).toUpperCase() + me.role.slice(1);
+  $("#signOut").onclick = signOut;
+  window.addEventListener("hashchange", route);
+  route();
+}
+start();
+</script>
+</body>
+</html>

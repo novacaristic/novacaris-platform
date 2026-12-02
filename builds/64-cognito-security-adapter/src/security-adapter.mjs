@@ -68,10 +68,10 @@ function permissions(claims) {
   return typeof value === "string" ? value.split(",").map(v => v.trim()).filter(Boolean) : [];
 }
 const roleCapabilities = {
-  clinician: new Set(["workspace.note.create","workspace.note.scribe","workspace.note.check","workspace.note.submit"]),
-  supervisor: new Set(["workspace.note.create","workspace.note.scribe","workspace.note.check","workspace.note.submit","workspace.note.approve","workspace.note.request_changes"]),
-  administrator: new Set(["workspace.note.create","workspace.note.scribe","workspace.note.check","workspace.note.submit","workspace.note.approve","workspace.note.request_changes","recovery.read","recovery.escalation.open","recovery.escalation.acknowledge","recovery.escalation.assign","recovery.escalation.resolve","recovery.execution.review","agent.manage","agent.delegate"]),
-  owner: new Set(["workspace.note.create","workspace.note.scribe","workspace.note.check","workspace.note.submit","agent.manage","agent.delegate"]),
+  clinician: new Set(["workspace.case.read","workspace.note.read","carecall.read","carecall.callback","workspace.note.revise","workspace.note.create","workspace.note.scribe","workspace.note.check","workspace.note.submit"]),
+  supervisor: new Set(["workspace.case.read","workspace.note.read","carecall.read","carecall.callback","workspace.note.revise","workspace.case.create","workspace.review.read","workspace.note.create","workspace.note.scribe","workspace.note.check","workspace.note.submit","workspace.note.approve","workspace.note.request_changes"]),
+  administrator: new Set(["workspace.case.read","workspace.note.read","carecall.read","carecall.callback","workspace.note.revise","workspace.case.create","workspace.review.read","workspace.note.create","workspace.note.scribe","workspace.note.check","workspace.note.submit","workspace.note.approve","workspace.note.request_changes","recovery.read","recovery.escalation.open","recovery.escalation.acknowledge","recovery.escalation.assign","recovery.escalation.resolve","recovery.execution.review","agent.manage","agent.delegate"]),
+  owner: new Set(["workspace.case.read","workspace.note.read","carecall.read","carecall.callback","workspace.note.revise","workspace.case.create","workspace.note.create","workspace.note.scribe","workspace.note.check","workspace.note.submit","agent.manage","agent.delegate"]),
   agent: new Set([])
 };
 function databaseSsl() {

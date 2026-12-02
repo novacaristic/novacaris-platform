@@ -18,6 +18,7 @@ export const RUNTIME_MIGRATIONS = [
   "builds/62-nova-durable-workspace/sql/build_62_workspace.sql",
   "builds/64-cognito-security-adapter/sql/security-audit.sql",
   "builds/66-carecall-twilio-voice/sql/build_66_carecall.sql",
+  "builds/68-clinician-web-app/sql/build_68_clinical_records.sql",
 ] as const;
 
 interface Queryable { query(sql: string, values?: unknown[]): Promise<{ rows: Array<Record<string, unknown>> }>; }

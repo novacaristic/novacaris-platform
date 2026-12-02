@@ -16,6 +16,9 @@ import { BedrockScribeModelClient } from "../../../builds/65-novaclerk-bedrock-s
 import { ScribeApi } from "../../../builds/65-novaclerk-bedrock-scribe/src/scribe-api";
 import { CareCallWebhooks, parseCareCallLines } from "../../../builds/66-carecall-twilio-voice/src/carecall";
 import { PostgresCareCallStore } from "../../../builds/66-carecall-twilio-voice/src/postgres-carecall-store";
+import { ClinicalRecords } from "../../../builds/68-clinician-web-app/src/clinical-records";
+import { PostgresClinicalRecordsStore } from "../../../builds/68-clinician-web-app/src/postgres-clinical-records-store";
+import { RecordsApi } from "../../../builds/68-clinician-web-app/src/records-api";
 
 interface HostSecurityAdapter {
   resolveContext: AuthenticatedContextResolver;
@@ -50,11 +53,13 @@ async function main(): Promise<void> {
   const readiness = { check: () => checkDatabaseReadiness(async () => { await pool.query("SELECT 1"); }) };
   let workspaceApi: WorkspaceApi | undefined;
   let scribeApi: ScribeApi | undefined;
+  let recordsApi: RecordsApi | undefined;
   if (typeof security.resolveWorkspaceContext === "function") {
     const workspaceStore = new PostgresWorkspaceStore(pool);
     const policy = (context: WorkspaceContext, action: string) => authorize(context as unknown as RequestContext, action);
     const workspace = new ClientCaseWorkspace(workspaceStore, policy);
     workspaceApi = new WorkspaceApi(security.resolveWorkspaceContext, workspace, (tenantId, noteId) => workspaceStore.listAudit(tenantId, noteId));
+    recordsApi = new RecordsApi(security.resolveWorkspaceContext, new ClinicalRecords(new PostgresClinicalRecordsStore(pool), policy));
     // NovaClerk scribe is enabled only when a Bedrock model is configured.
     const modelId = process.env.NOVA_BEDROCK_MODEL_ID?.trim();
     if (modelId) {
@@ -70,7 +75,12 @@ async function main(): Promise<void> {
     lines: parseCareCallLines(process.env.NOVA_CARECALL_LINES),
     store: new PostgresCareCallStore(pool),
   }) : undefined;
-  const server = createRecoveryHttpServer({ api, workspaceApi, scribeApi, webhooks, readiness, allowedOrigin });
+  // Clinician web app at "/" when Cognito managed login is configured (domain like https://novacaris-xyz.auth.us-east-1.amazoncognito.com).
+  const cognitoDomain = process.env.NOVA_COGNITO_DOMAIN?.trim();
+  if (cognitoDomain && !/^https:\/\/[a-z0-9.-]+$/i.test(cognitoDomain)) throw new Error("STARTUP_BLOCKED_NOVA_COGNITO_DOMAIN_INVALID");
+  const appUiPath = cognitoDomain ? resolve(process.cwd(), "builds/68-clinician-web-app/ui/index.html") : undefined;
+  const publicConfig = cognitoDomain ? { cognitoDomain, clientId: requiredEnv("COGNITO_CLIENT_ID"), redirectUri: allowedOrigin + "/", scribeEnabled: String(Boolean(scribeApi)) } : undefined;
+  const server = createRecoveryHttpServer({ api, workspaceApi, scribeApi, recordsApi, webhooks, readiness, allowedOrigin, appUiPath, publicConfig, extraConnectSrc: cognitoDomain ? [cognitoDomain] : [] });
   process.stdout.write(`nova_runtime_features scribe=${Boolean(scribeApi)} carecall=${Boolean(webhooks)}\n`);
   server.listen(port, process.env.HOST ?? "0.0.0.0", () => process.stdout.write(`nova_recovery_runtime_listening port=${port}\n`));
   const shutdown = (signal: string) => {

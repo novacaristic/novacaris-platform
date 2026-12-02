@@ -30,6 +30,10 @@ Parameters:
     Type: String
     Description: 'JSON map of phone line to agency, e.g. {"+14433009205":{"tenantId":"<uuid>","agencyName":"Absolut Caritas Homes"}}'
     Default: "{}"
+  CognitoDomainPrefix:
+    Type: String
+    Description: Unique prefix for the staff sign-in page, e.g. novacaris-login (becomes https://<prefix>.auth.<region>.amazoncognito.com).
+    AllowedPattern: "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$"
   AlertEmail:
     Type: String
     Description: Email for the monthly budget alert.
@@ -367,6 +371,13 @@ Resources:
       ClientName: novacaris-web
       GenerateSecret: false
       ExplicitAuthFlows: [ALLOW_USER_SRP_AUTH, ALLOW_REFRESH_TOKEN_AUTH]
+      # Staff sign in through Cognito managed login (MFA enforced there); the web app uses authorization code + PKCE.
+      AllowedOAuthFlowsUserPoolClient: true
+      AllowedOAuthFlows: [code]
+      AllowedOAuthScopes: [openid, email, profile]
+      SupportedIdentityProviders: [COGNITO]
+      CallbackURLs: [!Sub "https://${AppDomain}/"]
+      LogoutURLs: [!Sub "https://${AppDomain}/"]
       PreventUserExistenceErrors: ENABLED
       AccessTokenValidity: 60
       IdTokenValidity: 60
@@ -374,6 +385,19 @@ Resources:
       TokenValidityUnits: { AccessToken: minutes, IdToken: minutes, RefreshToken: hours }
       ReadAttributes: [email, email_verified, name, custom:tenant_id]
       WriteAttributes: [name]   # users can never change their own tenant
+  SignInDomain:
+    Type: AWS::Cognito::UserPoolDomain
+    Properties:
+      UserPoolId: !Ref UserPool
+      Domain: !Ref CognitoDomainPrefix
+      ManagedLoginVersion: 2
+  SignInBranding:
+    Type: AWS::Cognito::ManagedLoginBranding
+    DependsOn: SignInDomain
+    Properties:
+      UserPoolId: !Ref UserPool
+      ClientId: !Ref UserPoolClient
+      UseCognitoProvidedValues: true
   AdministratorsGroup:
     Type: AWS::Cognito::UserPoolGroup
     Properties: { UserPoolId: !Ref UserPool, GroupName: nova-administrators, Precedence: 1 }
@@ -484,6 +508,7 @@ Resources:
             - { Name: NOVA_SECURITY_ADAPTER_MODULE, Value: /app/builds/64-cognito-security-adapter/src/security-adapter.mjs }
             - { Name: COGNITO_ISSUER, Value: !Sub "https://cognito-idp.${AWS::Region}.amazonaws.com/${UserPool}" }
             - { Name: COGNITO_CLIENT_ID, Value: !Ref UserPoolClient }
+            - { Name: NOVA_COGNITO_DOMAIN, Value: !Sub "https://${CognitoDomainPrefix}.auth.${AWS::Region}.amazoncognito.com" }
             - { Name: NOVA_COGNITO_GROUP_ADMIN, Value: nova-administrators }
             - { Name: NOVA_COGNITO_GROUP_SUPERVISOR, Value: nova-supervisors }
             - { Name: NOVA_COGNITO_GROUP_OWNER, Value: nova-owners }
@@ -569,6 +594,8 @@ Outputs:
     Value: !Ref UserPool
   UserPoolClientId:
     Value: !Ref UserPoolClient
+  StaffSignInUrl:
+    Value: !Sub "https://${AppDomain}/"
   DocumentsBucketName:
     Value: !Ref DocumentsBucket
   DatabaseEndpoint:

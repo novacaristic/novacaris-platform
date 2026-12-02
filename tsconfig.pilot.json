@@ -62,6 +62,11 @@
     "builds/66-carecall-twilio-voice/tests/runtime-routing.test.ts",
     "builds/55-nova-secure-runtime/src/database-config.ts",
     "builds/67-aws-hipaa-deployment/src/migrate.ts",
-    "builds/67-aws-hipaa-deployment/tests/migrations.integration.test.ts"
+    "builds/67-aws-hipaa-deployment/tests/migrations.integration.test.ts",
+    "builds/68-clinician-web-app/src/clinical-records.ts",
+    "builds/68-clinician-web-app/src/postgres-clinical-records-store.ts",
+    "builds/68-clinician-web-app/src/records-api.ts",
+    "builds/68-clinician-web-app/tests/clinical-records.test.ts",
+    "builds/68-clinician-web-app/tests/postgres-clinical-records.integration.test.ts"
   ]
 }

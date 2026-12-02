@@ -10,6 +10,13 @@ export interface RecoveryRuntimeOptions {
   api: RecoveryOperationsApi;
   workspaceApi?: { handle(request: ApiRequest): Promise<ApiResponse> };
   scribeApi?: { handle(request: ApiRequest): Promise<ApiResponse> };
+  recordsApi?: { handle(request: ApiRequest): Promise<ApiResponse> };
+  /** Clinician web app served at "/" (the recovery dashboard then moves to "/ops"). */
+  appUiPath?: string;
+  /** Non-secret values the browser app needs (e.g. Cognito domain and client ID), served at /config.json. */
+  publicConfig?: Record<string, string>;
+  /** Extra origins the page may call directly (e.g. the Cognito token endpoint). */
+  extraConnectSrc?: string[];
   /** Signed third-party webhooks (e.g. Twilio). Bypass the browser Origin check; the handler MUST verify signatures. */
   webhooks?: { handle(request: { method: string; path: string; rawBody: string; headers: Record<string, string | undefined> }): Promise<{ status: number; body: string; contentType: string }> };
   uiPath?: string;
@@ -17,13 +24,19 @@ export interface RecoveryRuntimeOptions {
   serviceName?: string;
   readiness?: { check(): Promise<DependencyReadiness> };
 }
-function send(response: ServerResponse, status: number, body: unknown, contentType = "application/json; charset=utf-8"): void {
+const DEFAULT_CSP = cspWith([]);
+function cspWith(extraConnect: string[]): string {
+  const connect = ["'self'", ...extraConnect.filter(o => /^https:\/\/[a-z0-9.-]+$/i.test(o))].join(" ");
+  return `default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src ${connect}; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'`;
+}
+function send(response: ServerResponse, status: number, body: unknown, contentType = "application/json; charset=utf-8", csp = DEFAULT_CSP): void {
   response.statusCode = status;
   response.setHeader("Content-Type", contentType);
   response.setHeader("X-Content-Type-Options", "nosniff");
   response.setHeader("Cache-Control", "no-store");
   response.setHeader("Referrer-Policy", "no-referrer");
-  response.setHeader("Content-Security-Policy", "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
+  response.setHeader("Content-Security-Policy", csp);
+  if (contentType.startsWith("text/html")) response.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
   response.end(typeof body === "string" ? body : JSON.stringify(body));
 }
 const MAX_WEBHOOK_BYTES = 16 * 1024;
@@ -66,6 +79,7 @@ function readBody(request: IncomingMessage): Promise<unknown> {
 export function createRecoveryHttpServer(options: RecoveryRuntimeOptions): Server {
   const uiPath = options.uiPath ?? resolve(process.cwd(), "builds/54-nova-recovery-operations-dashboard-ui/ui/index.html");
   const serviceName = options.serviceName ?? "nova-recovery-operations";
+  const appCsp = cspWith(options.extraConnectSrc ?? []);
   return createServer(async (request, response) => {
     try {
       const method = (request.method ?? "GET").toUpperCase();
@@ -81,7 +95,16 @@ export function createRecoveryHttpServer(options: RecoveryRuntimeOptions): Serve
         send(response, result.status === "ready" ? 200 : 503, { service: serviceName, ...result });
         return;
       }
-      if (method === "GET" && (url.pathname === "/" || url.pathname === "/index.html")) {
+      if (method === "GET" && options.appUiPath && (url.pathname === "/" || url.pathname === "/index.html")) {
+        send(response, 200, await readFile(options.appUiPath, "utf8"), "text/html; charset=utf-8", appCsp);
+        return;
+      }
+      if (method === "GET" && options.appUiPath && url.pathname === "/config.json") {
+        send(response, 200, options.publicConfig ?? {});
+        return;
+      }
+      const opsPaths = options.appUiPath ? ["/ops"] : ["/", "/index.html"];
+      if (method === "GET" && opsPaths.includes(url.pathname)) {
         const html = await readFile(uiPath, "utf8");
         send(response, 200, html, "text/html; charset=utf-8");
         return;
@@ -118,7 +141,9 @@ export function createRecoveryHttpServer(options: RecoveryRuntimeOptions): Serve
         ? await options.workspaceApi.handle(apiRequest)
         : url.pathname.startsWith("/api/scribe") && options.scribeApi
           ? await options.scribeApi.handle(apiRequest)
-          : await options.api.handle(apiRequest);
+          : url.pathname.startsWith("/api/records") && options.recordsApi
+            ? await options.recordsApi.handle(apiRequest)
+            : await options.api.handle(apiRequest);
       send(response, result.status, result.body);
     } catch (error) {
       const statusCode = typeof error === "object" && error !== null && "statusCode" in error && typeof error.statusCode === "number" ? error.statusCode : 500;

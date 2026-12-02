@@ -11,6 +11,7 @@ export interface RecoveryRuntimeOptions {
   workspaceApi?: { handle(request: ApiRequest): Promise<ApiResponse> };
   scribeApi?: { handle(request: ApiRequest): Promise<ApiResponse> };
   recordsApi?: { handle(request: ApiRequest): Promise<ApiResponse> };
+  billingApi?: { handle(request: ApiRequest): Promise<ApiResponse> };
   /** Clinician web app served at "/" (the recovery dashboard then moves to "/ops"). */
   appUiPath?: string;
   /** Non-secret values the browser app needs (e.g. Cognito domain and client ID), served at /config.json. */
@@ -143,7 +144,9 @@ export function createRecoveryHttpServer(options: RecoveryRuntimeOptions): Serve
           ? await options.scribeApi.handle(apiRequest)
           : url.pathname.startsWith("/api/records") && options.recordsApi
             ? await options.recordsApi.handle(apiRequest)
-            : await options.api.handle(apiRequest);
+            : url.pathname.startsWith("/api/billing") && options.billingApi
+              ? await options.billingApi.handle(apiRequest)
+              : await options.api.handle(apiRequest);
       send(response, result.status, result.body);
     } catch (error) {
       const statusCode = typeof error === "object" && error !== null && "statusCode" in error && typeof error.statusCode === "number" ? error.statusCode : 500;

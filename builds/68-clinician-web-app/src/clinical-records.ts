@@ -38,7 +38,9 @@ export class ClinicalRecords {
     if (!(await this.authorize(c, action))) throw new WorkspaceError("POLICY_DENIED");
   }
 
-  me(c: WorkspaceContext) { return { reference: c.actor.reference, role: c.actor.role, canReview: c.actor.role === "supervisor" || c.actor.role === "administrator" }; }
+  me(c: WorkspaceContext) { return { reference: c.actor.reference, role: c.actor.role, canReview: c.actor.role === "supervisor" || c.actor.role === "administrator",
+    canBill: c.actor.role === "supervisor" || c.actor.role === "administrator" || c.actor.role === "owner",
+    canManageBilling: c.actor.role === "administrator" || c.actor.role === "owner" }; }
 
   async listCases(c: WorkspaceContext) { await this.allow(c, "workspace.case.read"); return this.store.listCases(c.tenantId); }
 

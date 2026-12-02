@@ -1,7 +1,7 @@
 export type NoteSection = "situation" | "intervention" | "response" | "plan";
 export type NoteStatus = "draft" | "submitted_for_review" | "changes_requested" | "approved";
 export type NoteSource = "human" | "ai_assisted";
-export interface WorkspaceContext { tenantId: string; actor: { type: "user" | "agent" | "service"; reference: string; role: "clinician" | "supervisor" | "administrator" | "agent" }; authorizationDecisionReference: string; }
+export interface WorkspaceContext { tenantId: string; actor: { type: "user" | "agent" | "service"; reference: string; role: "clinician" | "supervisor" | "administrator" | "owner" | "agent" }; authorizationDecisionReference: string; }
 export interface NoteContent { situation: string; intervention: string; response: string; plan: string; }
 export interface WorkspaceNote { id: string; tenantId: string; caseId: string; authorReference: string; source: NoteSource; content: NoteContent; status: NoteStatus; version: number; complianceBlockers: string[]; reviewerReference?: string; reviewNote?: string; createdAt: string; updatedAt: string; }
 export interface WorkspaceAuditEvent { eventId: string; tenantId: string; noteId: string; actorReference: string; action: "draft_created" | "draft_revised" | "compliance_checked" | "submitted_for_review" | "changes_requested" | "approved"; occurredAt: string; authorizationDecisionReference: string; details: Record<string, string | number | boolean | string[]>; }

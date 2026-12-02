@@ -27,7 +27,7 @@ button.gold{background:var(--gold);border-color:var(--gold);color:var(--navy);fo
 button.danger{background:#fff;color:var(--bad);border-color:var(--bad)}
 button:disabled{opacity:.5;cursor:not-allowed}
 button:focus-visible,a:focus-visible,input:focus-visible,textarea:focus-visible{outline:3px solid var(--focus);outline-offset:2px}
-input,textarea{font:inherit;width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:8px;background:#fff;color:var(--ink)}
+input,textarea,select{font:inherit;width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:8px;background:#fff;color:var(--ink)}
 textarea{min-height:92px;resize:vertical}
 label{font-weight:600;display:block;margin:10px 0 4px}
 .hint{color:var(--muted);font-size:13px;font-weight:400}
@@ -58,6 +58,7 @@ dialog .card{margin:0;border:none}
     <a href="#/clients" data-tab="clients">Clients</a>
     <a href="#/review" data-tab="review" id="navReview" hidden>Review queue</a>
     <a href="#/calls" data-tab="calls">CareCall</a>
+    <a href="#/billing" data-tab="billing" id="navBilling" hidden>Billing</a>
   </nav>
   <span class="who" id="who"></span>
   <button class="secondary" id="signOut" hidden>Sign out</button>
@@ -212,6 +213,7 @@ async function screenClient(caseId) {
     h("div", { class: "row" }, h("div", {}, h("h1", {}, c.clientLabel), h("p", { class: "sub" }, (c.status === "active" ? "Active" : "Closed") + " · added " + fmt(c.createdAt))), h("div", { class: "spacer" }),
       c.status === "active" ? h("button", { onclick: () => location.hash = "#/new/" + caseId }, "New progress note") : null),
     scribe,
+    await billingInfoCard(caseId),
     h("div", { class: "card" }, h("h2", {}, "Progress notes"),
       notes.length ? h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Updated"), h("th", {}, "Status"), h("th", { class: "hide-sm" }, "Author"), h("th", {}, "Source"))),
         h("tbody", {}, notes.map(n => h("tr", { class: "click", tabindex: 0, onclick: () => location.hash = "#/note/" + n.id, onkeydown: e => e.key === "Enter" && (location.hash = "#/note/" + n.id) },
@@ -260,6 +262,7 @@ async function screenNote(noteId, newCaseId) {
     note?.status === "approved" ? h("div", { class: "banner info" }, "Approved" + (note.reviewNote ? ": " + note.reviewNote : ".")) : null,
     editable && note?.complianceBlockers?.length ? h("div", { class: "banner warn" }, "Still needed before submitting: " + note.complianceBlockers.map(b => b.split(":")[1].toLowerCase()).join(", ")) : null,
     h("div", { class: "card" }, form, editable ? h("div", { class: "row", style: "margin-top:14px" }, h("div", { class: "spacer" }), save, submit) : null),
+    note ? await billThisCard(note) : null,
     note ? h("div", { class: "card" }, h("h2", {}, "History"), showAudit, audit) : null);
 }
 
@@ -301,6 +304,118 @@ async function screenCalls() {
     h("p", { class: "hint" }, "Listen to voicemails in your Twilio console. Audio is not stored in NovaCarïs."));
 }
 
+
+/* ---------- billing ---------- */
+const money = cents => "$" + (Number(cents || 0) / 100).toFixed(2);
+const POS = [["11", "11 Office"], ["12", "12 Home"], ["53", "53 Community mental health center"], ["10", "10 Telehealth (client home)"], ["02", "02 Telehealth (other)"], ["99", "99 Other"]];
+const CLAIM_STATUS = { ready: "Ready", batched: "Submitted", paid: "Paid", denied: "Denied", void: "Voided" };
+function field(id, label, input, hint) { input.id = id; return h("div", {}, h("label", { for: id }, label + " ", hint ? h("span", { class: "hint" }, hint) : null), input); }
+function select(options, value) { const s = h("select", { class: "sel" }); for (const [v, t] of options) { const o = h("option", { value: v }, t); if (v === value) o.selected = true; s.append(o); } return s; }
+function unitsFor(minutes, unit) { return Math.floor(minutes / unit) + ((minutes % unit) * 2 >= unit ? 1 : 0); }
+
+async function billThisCard(note) {
+  if (!me.canBill || note.status !== "approved") return null;
+  const { items } = await api("GET", "/api/billing/services");
+  const services = items.filter(s => s.active);
+  if (!services.length) return h("div", { class: "card" }, h("h2", {}, "Bill this service"), h("p", { class: "sub" }, me.canManageBilling ? "Add your service codes in Billing settings first." : "Ask an administrator to add service codes in Billing settings."), me.canManageBilling ? h("a", { href: "#/billing/settings" }, "Billing settings →") : null);
+  const svc = select(services.map(s => [s.id, [s.code, ...s.modifiers].join("-") + " · " + s.description]), services[0].id);
+  const date = h("input", { type: "date", value: note.updatedAt.slice(0, 10), max: new Date().toISOString().slice(0, 10) });
+  const minutes = h("input", { type: "number", min: 1, max: 1440, inputmode: "numeric", placeholder: "e.g. 25" });
+  const dx = h("input", { placeholder: "e.g. F32.1, F43.10", autocomplete: "off" });
+  const pos = select(POS, "11");
+  const calc = h("p", { class: "hint" }, "Enter minutes to see units and charge.");
+  const recalc = () => { const s = services.find(x => x.id === svc.value), m = Number(minutes.value); if (!s || !m) { calc.textContent = "Enter minutes to see units and charge."; return; } const u = unitsFor(m, s.unitMinutes); calc.textContent = u < 1 ? `Below one ${s.unitMinutes}-minute unit — not billable.` : `${u} unit${u === 1 ? "" : "s"} × ${money(s.rateCents)} = ${money(u * s.rateCents)}`; };
+  svc.addEventListener("change", recalc); minutes.addEventListener("input", recalc);
+  const go = h("button", { class: "gold", onclick: () => guarded(go, async () => {
+    await api("POST", "/api/billing/claims", { noteId: note.id, serviceId: svc.value, serviceDate: date.value, minutes: Number(minutes.value), diagnosisCodes: dx.value, placeOfService: pos.value });
+    toast("Added to billing."); location.hash = "#/billing";
+  }) }, "Add to billing");
+  return h("div", { class: "card" }, h("h2", {}, "Bill this service"), h("p", { class: "sub" }, "Only approved notes can be billed, and each note can be billed once."),
+    h("div", { class: "grid2" }, field("b-svc", "Service", svc), field("b-date", "Service date", date), field("b-min", "Minutes", minutes), field("b-pos", "Place of service", pos)),
+    field("b-dx", "Diagnosis codes", dx, "ICD-10, primary first, separated by commas"), calc, h("div", { class: "row" }, h("div", { class: "spacer" }), go));
+}
+
+async function billingInfoCard(caseId) {
+  if (!me.canManageBilling) return null;
+  const p = (await api("GET", "/api/billing/profiles/" + caseId)).item || {};
+  const f = {}; const inp = (k, attrs = {}) => (f[k] = h("input", { value: p[k] || "", autocomplete: "off", ...attrs }));
+  const gender = select([["F", "Female"], ["M", "Male"], ["U", "Unknown"]], p.gender || "U"); f.gender = gender;
+  const save = h("button", { class: "secondary", onclick: () => guarded(save, async () => { await api("POST", "/api/billing/profiles/" + caseId, Object.fromEntries(Object.entries(f).map(([k, el]) => [k, el.value]))); toast("Billing info saved."); }) }, "Save billing info");
+  const body = h("div", { hidden: true },
+    h("div", { class: "grid2" }, field("p-last", "Last name", inp("lastName")), field("p-first", "First name", inp("firstName")), field("p-dob", "Date of birth", inp("dob", { type: "date" })), field("p-gender", "Sex", gender),
+      field("p-mem", "Member ID", inp("memberId"), "AHCCCS / Medicaid ID"), field("p-addr", "Street address", inp("address1")), field("p-city", "City", inp("city")), field("p-state", "State", inp("state", { maxlength: 2, placeholder: "AZ" })), field("p-zip", "ZIP", inp("zip", { inputmode: "numeric" }))),
+    h("div", { class: "row", style: "margin-top:12px" }, h("div", { class: "spacer" }), save));
+  const complete = ["lastName", "firstName", "dob", "memberId", "address1", "city", "state", "zip"].every(k => p[k]);
+  const toggle = h("button", { class: "secondary", "aria-expanded": "false", onclick: () => { body.hidden = !body.hidden; toggle.setAttribute("aria-expanded", String(!body.hidden)); toggle.textContent = body.hidden ? "Edit" : "Close"; } }, "Edit");
+  return h("div", { class: "card" }, h("div", { class: "row" }, h("h2", { style: "margin:0" }, "Billing info"), complete ? h("span", { class: "chip s-approved" }, "Complete") : h("span", { class: "chip s-changes_requested" }, "Needed to bill"), h("div", { class: "spacer" }), toggle), body);
+}
+
+async function download837(batch) {
+  const { file } = await api("GET", "/api/billing/batches/" + batch.id + "/837p");
+  const a = h("a", { href: URL.createObjectURL(new Blob([file], { type: "text/plain" })), download: `novacaris-837p-${String(batch.controlNumber).padStart(6, "0")}.txt` });
+  document.body.append(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+}
+
+async function screenBilling() {
+  setTab("billing");
+  const [{ items: claims }, { items: batches }] = await Promise.all([api("GET", "/api/billing/claims"), api("GET", "/api/billing/batches")]);
+  const by = s => claims.filter(c => c.status === s);
+  const ready = by("ready"), clean = ready.filter(c => !c.checks.length);
+  const claimRow = (c, actions) => h("tr", {}, h("td", {}, h("strong", {}, c.clientLabel), h("div", { class: "hint" }, c.serviceDate)),
+    h("td", {}, c.serviceCode, h("div", { class: "hint" }, c.units + " unit" + (c.units === 1 ? "" : "s") + " · " + c.diagnosisCodes.join(", "))),
+    h("td", {}, money(c.chargeCents)), h("td", {}, actions));
+  const table = (rows, empty) => rows.length ? h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Client"), h("th", {}, "Service"), h("th", {}, "Charge"), h("th", {}, ""))), h("tbody", {}, rows)) : h("div", { class: "empty" }, empty);
+  const makeFile = h("button", { class: "gold", disabled: !clean.length || !me.canManageBilling, onclick: () => guarded(makeFile, async () => {
+    const { item } = await api("POST", "/api/billing/batches"); toast(`Claim file created with ${item.batch.claimCount} claim${item.batch.claimCount === 1 ? "" : "s"}.`); await download837(item.batch); screenBilling();
+  }) }, `Create claim file (${clean.length})`);
+  const outcome = c => {
+    const paid = h("button", { class: "secondary", onclick: () => { const amt = h("input", { type: "number", min: 0, step: "0.01", value: (c.chargeCents / 100).toFixed(2) }); const ok = h("button", { class: "gold", onclick: () => guarded(ok, async () => { await api("POST", `/api/billing/claims/${c.id}/outcome`, { outcome: "paid", paidAmount: amt.value }); $("#dlg").close(); toast("Marked paid."); screenBilling(); }) }, "Save");
+      openDialog(h("h2", {}, "Record payment"), field("pay-amt", "Amount paid", amt), h("div", { class: "row", style: "margin-top:12px" }, h("div", { class: "spacer" }), h("button", { class: "secondary", onclick: () => $("#dlg").close() }, "Cancel"), ok)); } }, "Paid");
+    const denied = h("button", { class: "danger", onclick: () => { const why = h("input", { placeholder: "e.g. CO-16 missing information", maxlength: 200 }); const ok = h("button", { class: "gold", onclick: () => guarded(ok, async () => { await api("POST", `/api/billing/claims/${c.id}/outcome`, { outcome: "denied", reason: why.value }); $("#dlg").close(); toast("Marked denied."); screenBilling(); }) }, "Save");
+      openDialog(h("h2", {}, "Record denial"), field("deny-why", "Denial reason", why), h("div", { class: "row", style: "margin-top:12px" }, h("div", { class: "spacer" }), h("button", { class: "secondary", onclick: () => $("#dlg").close() }, "Cancel"), ok)); } }, "Denied");
+    return h("div", { class: "row" }, paid, denied);
+  };
+  const totals = { billed: claims.filter(c => c.status !== "void").reduce((t, c) => t + c.chargeCents, 0), paid: by("paid").reduce((t, c) => t + (c.paidCents || 0), 0) };
+  render(
+    h("div", { class: "row" }, h("div", {}, h("h1", {}, "Billing"), h("p", { class: "sub" }, `Billed ${money(totals.billed)} · Paid ${money(totals.paid)} · ${by("denied").length} denied`)), h("div", { class: "spacer" }),
+      me.canManageBilling ? h("a", { href: "#/billing/settings" }, "Billing settings") : null),
+    h("div", { class: "card" }, h("div", { class: "row" }, h("h2", { style: "margin:0" }, "Ready to bill"), h("div", { class: "spacer" }), makeFile),
+      ready.length > clean.length ? h("div", { class: "banner warn" }, `${ready.length - clean.length} claim${ready.length - clean.length === 1 ? "" : "s"} need fixing before they can go in a claim file.`) : null,
+      table(ready.map(c => {
+        const voidBtn = h("button", { class: "secondary", onclick: () => guarded(voidBtn, async () => { await api("POST", `/api/billing/claims/${c.id}/void`); toast("Claim voided. The note can be billed again."); screenBilling(); }) }, "Void");
+        return claimRow(c, h("div", {}, c.checks.length ? h("ul", { style: "margin:0 0 6px;padding-left:18px;color:var(--warn)" }, c.checks.map(x => h("li", {}, x))) : h("span", { class: "chip s-approved" }, "Ready"), h("div", { style: "margin-top:6px" }, voidBtn)));
+      }), "Nothing waiting. Approved notes can be billed from the note screen.")),
+    h("div", { class: "card" }, h("h2", {}, "Submitted — waiting on payer"), table(by("batched").map(c => claimRow(c, outcome(c))), "No claims waiting on the payer.")),
+    h("div", { class: "card" }, h("h2", {}, "Paid and denied"), table([...by("paid"), ...by("denied")].map(c => claimRow(c, c.status === "paid" ? h("span", { class: "chip s-approved" }, "Paid " + money(c.paidCents)) : h("div", {}, h("span", { class: "chip", style: "color:var(--bad)" }, "Denied"), h("div", { class: "hint" }, c.denialReason || "")))), "No results recorded yet.")),
+    h("div", { class: "card" }, h("h2", {}, "Claim files"), batches.length ? h("table", {}, h("tbody", {}, batches.map(b => { const dl = h("button", { class: "secondary", onclick: () => guarded(dl, () => download837(b)) }, "Download 837P"); return h("tr", {}, h("td", {}, "#" + b.controlNumber), h("td", {}, fmt(b.createdAt)), h("td", {}, b.claimCount + " claims · " + money(b.totalCents)), h("td", {}, me.canManageBilling ? dl : null)); }))) : h("div", { class: "empty" }, "No claim files yet."),
+      h("p", { class: "hint" }, "Upload claim files to your clearinghouse (for example Office Ally). Send test files until the clearinghouse confirms they pass.")));
+}
+
+async function screenBillingSettings() {
+  setTab("billing");
+  if (!me.canManageBilling) { render(h("div", { class: "banner err" }, ERR.POLICY_DENIED)); return; }
+  const [{ item: s0 }, { items: services }] = await Promise.all([api("GET", "/api/billing/settings"), api("GET", "/api/billing/services")]);
+  const s = s0 || {}; const f = {};
+  const inp = (k, attrs = {}) => (f[k] = h("input", { value: s[k] || "", autocomplete: "off", ...attrs }));
+  const usage = select([["T", "Test files"], ["P", "Production (real claims)"]], s.usageIndicator || "T"); f.usageIndicator = usage;
+  const save = h("button", { class: "gold", onclick: () => guarded(save, async () => { await api("POST", "/api/billing/settings", Object.fromEntries(Object.entries(f).map(([k, el]) => [k, el.value]))); toast("Billing settings saved."); }) }, "Save settings");
+  const code = h("input", { placeholder: "H2014", maxlength: 5 }), mods = h("input", { placeholder: "HN" }), desc = h("input", { placeholder: "Skills training and development" }), unit = h("input", { type: "number", value: 15, min: 1 }), rate = h("input", { type: "number", step: "0.01", min: 0, placeholder: "21.25" });
+  const add = h("button", { class: "secondary", onclick: () => guarded(add, async () => { await api("POST", "/api/billing/services", { code: code.value, modifiers: mods.value, description: desc.value, unitMinutes: Number(unit.value), rate: rate.value }); toast("Service saved."); screenBillingSettings(); }) }, "Add service");
+  render(h("p", {}, h("a", { href: "#/billing" }, "← Billing")), h("h1", {}, "Billing settings"), h("p", { class: "sub" }, "These go on every claim. Check them against your payer and clearinghouse enrollment."),
+    h("div", { class: "card" }, h("h2", {}, "Agency (billing provider)"),
+      h("div", { class: "grid2" }, field("s-name", "Billing provider name", inp("billingProviderName")), field("s-npi", "Group NPI", inp("npi", { inputmode: "numeric", maxlength: 10 })), field("s-tax", "Tax ID (EIN)", inp("taxId", { inputmode: "numeric" })), field("s-taxo", "Taxonomy code", inp("taxonomy"), "optional"),
+        field("s-addr", "Street address", inp("address1")), field("s-city", "City", inp("city")), field("s-state", "State", inp("state", { maxlength: 2 })), field("s-zip", "ZIP", inp("zip", { inputmode: "numeric" }))),
+      h("h2", { style: "margin-top:18px" }, "Clearinghouse and payer"),
+      h("div", { class: "grid2" }, field("s-subid", "Submitter ID", inp("submitterId"), "from your clearinghouse"), field("s-subname", "Submitter name", inp("submitterName")), field("s-cname", "Contact name", inp("contactName")), field("s-cphone", "Contact phone", inp("contactPhone", { inputmode: "tel" })),
+        field("s-recid", "Receiver ID", inp("receiverId")), field("s-recname", "Receiver name", inp("receiverName")), field("s-payer", "Payer name", inp("payerName")), field("s-payerid", "Payer ID", inp("payerId")), field("s-usage", "File type", usage)),
+      h("div", { class: "row", style: "margin-top:12px" }, h("div", { class: "spacer" }), save)),
+    h("div", { class: "card" }, h("h2", {}, "Service codes"),
+      services.length ? h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Code"), h("th", {}, "Description"), h("th", {}, "Unit"), h("th", {}, "Rate"))), h("tbody", {}, services.map(x => h("tr", {}, h("td", {}, [x.code, ...x.modifiers].join("-")), h("td", {}, x.description), h("td", {}, x.unitMinutes + " min"), h("td", {}, money(x.rateCents)))))) : h("p", { class: "sub" }, "No service codes yet."),
+      h("div", { class: "grid2", style: "margin-top:10px" }, field("v-code", "Code", code), field("v-mods", "Modifiers", mods, "optional, e.g. HN"), field("v-desc", "Description", desc), field("v-unit", "Minutes per unit", unit), field("v-rate", "Rate per unit ($)", rate)),
+      h("div", { class: "row", style: "margin-top:12px" }, h("div", { class: "spacer" }), add),
+      h("p", { class: "hint" }, "Use the codes and rates from your current payer fee schedule.")));
+}
+
 /* ---------- router ---------- */
 async function route() {
   if (!tokens) return renderSignIn();
@@ -312,6 +427,7 @@ async function route() {
     else if (parts[0] === "new" && parts[1]) await screenNote(null, parts[1]);
     else if (parts[0] === "review" && me.canReview) await screenReview(parts[1]);
     else if (parts[0] === "calls") await screenCalls();
+    else if (parts[0] === "billing" && me.canBill) await (parts[1] === "settings" ? screenBillingSettings() : screenBilling());
     else await screenClients();
   } catch (e) { if (e.message !== "AUTHENTICATION_REQUIRED") render(h("div", { class: "banner err" }, errText(e.code || e.message))); }
 }
@@ -321,7 +437,7 @@ async function start() {
   tokens = tokens || JSON.parse(store.get("tok") || "null");
   if (!tokens || !(await accessToken())) return renderSignIn();
   try { me = (await api("GET", "/api/records/me")).item; } catch { return; }
-  $("#nav").hidden = false; $("#signOut").hidden = false; $("#navReview").hidden = !me.canReview;
+  $("#nav").hidden = false; $("#signOut").hidden = false; $("#navReview").hidden = !me.canReview; $("#navBilling").hidden = !me.canBill;
   $("#who").textContent = me.role.charAt(0).toUpperCase() + me.role.slice(1);
   $("#signOut").onclick = signOut;
   window.addEventListener("hashchange", route);

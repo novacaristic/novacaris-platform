@@ -56,6 +56,7 @@ Load balancer ~$18–25 · Fargate 0.5 vCPU/1 GB ~$18 · RDS db.t4g.micro + 20 G
 - **Bedrock model**: confirm the chosen model is available in your region and test the scribe with fake data.
 - **Tenant claim**: confirm in a real sign-in that the access token carries `custom:tenant_id` (pre-token-generation V2 needs the Essentials plan, set in the template).
 - **Least-privilege database user**: the app currently connects as the RDS admin user. Create a separate runtime role with only the grants it needs before go-live.
-- **Front end**: the staff web app (Build 68) covers sign-in, clients, S.I.R.P. notes, NovaClerk, supervisor review and the CareCall log. Face sheet, treatment plans, medications/MAR, incidents and billing screens from the prototype are not built yet.
+- **Front end**: the staff web app (Builds 68–69) covers sign-in, clients, S.I.R.P. notes, NovaClerk, supervisor review, the CareCall log and billing with 837P claim files. Face sheet, treatment plans, medications/MAR, incidents and scheduling from the prototype are not built yet.
+- **Billing**: send 837P **test** files through your clearinghouse until they pass before switching to Production.
 - **Independent security review / pen test**, your HIPAA risk assessment, and customer BAAs with each agency.
 - Not yet built: treatment plans, medications, assessments, billing (designed in builds 05/06 SQL; not yet running code).

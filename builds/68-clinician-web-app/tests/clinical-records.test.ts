@@ -59,7 +59,7 @@ describe("Build 68 clinical records", () => {
     const { records } = setup();
     expect((await new RecordsApi(async () => null, records).handle({ method: "GET", path: "/api/records/cases" })).status).toBe(401);
     const api = new RecordsApi(async () => clin, records);
-    expect((await api.handle({ method: "GET", path: "/api/records/me" })).body).toEqual({ item: { reference: "clin-1", role: "clinician", canReview: false } });
+    expect((await api.handle({ method: "GET", path: "/api/records/me" })).body).toEqual({ item: { reference: "clin-1", role: "clinician", canReview: false, canBill: false, canManageBilling: false } });
     expect((await api.handle({ method: "GET", path: "/api/records/notes/../../etc" })).status).toBe(404);
     expect((await api.handle({ method: "GET", path: "/api/records/cases/not-a-uuid/notes" })).status).toBe(400);
     expect((await api.handle({ method: "GET", path: "/api/records/review-queue" })).status).toBe(403);

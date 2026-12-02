@@ -67,6 +67,12 @@
     "builds/68-clinician-web-app/src/postgres-clinical-records-store.ts",
     "builds/68-clinician-web-app/src/records-api.ts",
     "builds/68-clinician-web-app/tests/clinical-records.test.ts",
-    "builds/68-clinician-web-app/tests/postgres-clinical-records.integration.test.ts"
+    "builds/68-clinician-web-app/tests/postgres-clinical-records.integration.test.ts",
+    "builds/69-billing-claims/src/x12-837p.ts",
+    "builds/69-billing-claims/src/billing.ts",
+    "builds/69-billing-claims/src/postgres-billing-store.ts",
+    "builds/69-billing-claims/src/billing-api.ts",
+    "builds/69-billing-claims/tests/fixtures.ts","builds/69-billing-claims/tests/billing.test.ts",
+    "builds/69-billing-claims/tests/billing.integration.test.ts"
   ]
 }

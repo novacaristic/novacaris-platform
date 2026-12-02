@@ -3,6 +3,8 @@
 ALTER TABLE nova_workspace_cases ADD COLUMN IF NOT EXISTS client_label text;
 ALTER TABLE nova_workspace_cases ADD COLUMN IF NOT EXISTS created_by text;
 UPDATE nova_workspace_cases SET client_label = 'Client ' || left(id::text, 8) WHERE client_label IS NULL;
+-- Default keeps older writers (Build 62 store, local demo seed) working.
+ALTER TABLE nova_workspace_cases ALTER COLUMN client_label SET DEFAULT 'Unlabeled client';
 ALTER TABLE nova_workspace_cases ALTER COLUMN client_label SET NOT NULL;
 DO $$ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'nova_workspace_cases_client_label_len') THEN

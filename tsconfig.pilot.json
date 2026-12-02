@@ -51,6 +51,17 @@
     "builds/61-nova-client-case-workspace/tests/client-case-workspace.test.ts",
     "builds/62-nova-durable-workspace/src/postgres-workspace-store.ts",
     "builds/62-nova-durable-workspace/src/workspace-api.ts",
-    "builds/62-nova-durable-workspace/tests/postgres-workspace.integration.test.ts"
+    "builds/62-nova-durable-workspace/tests/postgres-workspace.integration.test.ts",
+    "builds/65-novaclerk-bedrock-scribe/src/scribe.ts",
+    "builds/65-novaclerk-bedrock-scribe/src/bedrock-model-client.ts",
+    "builds/65-novaclerk-bedrock-scribe/src/scribe-api.ts",
+    "builds/65-novaclerk-bedrock-scribe/tests/scribe.test.ts",
+    "builds/66-carecall-twilio-voice/src/carecall.ts",
+    "builds/66-carecall-twilio-voice/src/postgres-carecall-store.ts",
+    "builds/66-carecall-twilio-voice/tests/carecall.test.ts",
+    "builds/66-carecall-twilio-voice/tests/runtime-routing.test.ts",
+    "builds/55-nova-secure-runtime/src/database-config.ts",
+    "builds/67-aws-hipaa-deployment/src/migrate.ts",
+    "builds/67-aws-hipaa-deployment/tests/migrations.integration.test.ts"
   ]
 }

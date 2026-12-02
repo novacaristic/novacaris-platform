@@ -1,0 +1,586 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  NovaCaris HIPAA runtime (EHR workspace, NovaClerk scribe, CareCall) — dedicated account under the AWS BAA.
+  Every service used here is on AWS's HIPAA Eligible Services list. Accept the BAA in AWS Artifact BEFORE any PHI.
+
+Parameters:
+  AppDomain:
+    Type: String
+    Description: Public hostname for the app, e.g. app.novacaris.com (must match the ACM certificate).
+    AllowedPattern: "^[a-z0-9.-]+\\.[a-z]{2,}$"
+  CertificateArn:
+    Type: String
+    Description: ACM certificate ARN for AppDomain, in this region.
+    AllowedPattern: "^arn:aws:acm:.+"
+  AppImageUri:
+    Type: String
+    Description: Container image URI. Leave the default until the first image is pushed to the ECR repo this stack creates.
+    Default: public.ecr.aws/docker/library/node:22-bookworm-slim
+  DesiredCount:
+    Type: Number
+    Description: Running app copies. Keep 0 until the real image is pushed and migrations have run.
+    Default: 0
+    MinValue: 0
+    MaxValue: 10
+  BedrockModelId:
+    Type: String
+    Description: Bedrock model or inference profile ID for the NovaClerk scribe (blank disables the scribe). Enable model access in the Bedrock console first.
+    Default: ""
+  CareCallLinesJson:
+    Type: String
+    Description: 'JSON map of phone line to agency, e.g. {"+14433009205":{"tenantId":"<uuid>","agencyName":"Absolut Caritas Homes"}}'
+    Default: "{}"
+  AlertEmail:
+    Type: String
+    Description: Email for the monthly budget alert.
+    AllowedPattern: "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$"
+  MonthlyBudgetUsd:
+    Type: Number
+    Default: 150
+  DatabaseMultiAz:
+    Type: String
+    AllowedValues: ["false", "true"]
+    Default: "false"
+    Description: true doubles DB cost but survives an availability-zone outage. Turn on before serving multiple agencies.
+  EnableGuardDuty:
+    Type: String
+    AllowedValues: ["false", "true"]
+    Default: "true"
+    Description: Set false if GuardDuty is already enabled in this account/region (only one detector is allowed).
+
+Conditions:
+  HasScribe: !Not [!Equals [!Ref BedrockModelId, ""]]
+  MultiAz: !Equals [!Ref DatabaseMultiAz, "true"]
+  CreateGuardDuty: !Equals [!Ref EnableGuardDuty, "true"]
+
+Resources:
+  # ---------- Encryption ----------
+  DataKey:
+    Type: AWS::KMS::Key
+    Properties:
+      Description: NovaCaris PHI encryption key (RDS, S3, secrets)
+      EnableKeyRotation: true
+      KeyPolicy:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AccountAdministration
+            Effect: Allow
+            Principal: { AWS: !Sub "arn:aws:iam::${AWS::AccountId}:root" }
+            Action: "kms:*"
+            Resource: "*"
+  DataKeyAlias:
+    Type: AWS::KMS::Alias
+    Properties:
+      AliasName: alias/novacaris-phi
+      TargetKeyId: !Ref DataKey
+
+  # ---------- Network ----------
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.40.0.0/16
+      EnableDnsHostnames: true
+      EnableDnsSupport: true
+      Tags: [{ Key: Name, Value: novacaris-hipaa }]
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+  GatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties: { VpcId: !Ref Vpc, InternetGatewayId: !Ref InternetGateway }
+  PublicSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.40.0.0/24
+      AvailabilityZone: !Select [0, !GetAZs ""]
+      MapPublicIpOnLaunch: false
+      Tags: [{ Key: Name, Value: novacaris-public-a }]
+  PublicSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.40.1.0/24
+      AvailabilityZone: !Select [1, !GetAZs ""]
+      MapPublicIpOnLaunch: false
+      Tags: [{ Key: Name, Value: novacaris-public-b }]
+  PrivateSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.40.10.0/24
+      AvailabilityZone: !Select [0, !GetAZs ""]
+      Tags: [{ Key: Name, Value: novacaris-db-a }]
+  PrivateSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.40.11.0/24
+      AvailabilityZone: !Select [1, !GetAZs ""]
+      Tags: [{ Key: Name, Value: novacaris-db-b }]
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties: { VpcId: !Ref Vpc }
+  PublicDefaultRoute:
+    Type: AWS::EC2::Route
+    DependsOn: GatewayAttachment
+    Properties: { RouteTableId: !Ref PublicRouteTable, DestinationCidrBlock: 0.0.0.0/0, GatewayId: !Ref InternetGateway }
+  PublicSubnetARoutes:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: { SubnetId: !Ref PublicSubnetA, RouteTableId: !Ref PublicRouteTable }
+  PublicSubnetBRoutes:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: { SubnetId: !Ref PublicSubnetB, RouteTableId: !Ref PublicRouteTable }
+  # Database subnets have no internet route at all.
+  PrivateRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties: { VpcId: !Ref Vpc }
+  PrivateSubnetARoutes:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: { SubnetId: !Ref PrivateSubnetA, RouteTableId: !Ref PrivateRouteTable }
+  PrivateSubnetBRoutes:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: { SubnetId: !Ref PrivateSubnetB, RouteTableId: !Ref PrivateRouteTable }
+
+  LoadBalancerSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Public HTTPS (80 only redirects to 443)
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - { IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0 }
+        - { IpProtocol: tcp, FromPort: 80, ToPort: 80, CidrIp: 0.0.0.0/0 }
+  AppSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: App containers - reachable only from the load balancer
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - { IpProtocol: tcp, FromPort: 8080, ToPort: 8080, SourceSecurityGroupId: !Ref LoadBalancerSecurityGroup }
+  DatabaseSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: PostgreSQL 5432 - reachable only from app containers, never the internet
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - { IpProtocol: tcp, FromPort: 5432, ToPort: 5432, SourceSecurityGroupId: !Ref AppSecurityGroup }
+
+  # ---------- Storage (documents/uploads) ----------
+  DocumentsBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: aws:kms, KMSMasterKeyID: !GetAtt DataKey.Arn }
+            BucketKeyEnabled: true
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls: { Rules: [{ ObjectOwnership: BucketOwnerEnforced }] }
+      VersioningConfiguration: { Status: Enabled }
+  DocumentsBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref DocumentsBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DenyNonTls
+            Effect: Deny
+            Principal: "*"
+            Action: "s3:*"
+            Resource: [!GetAtt DocumentsBucket.Arn, !Sub "${DocumentsBucket.Arn}/*"]
+            Condition: { Bool: { "aws:SecureTransport": "false" } }
+
+  # ---------- Audit trail ----------
+  TrailBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration: [{ ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 } }]
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls: { Rules: [{ ObjectOwnership: BucketOwnerEnforced }] }
+      VersioningConfiguration: { Status: Enabled }
+      LifecycleConfiguration:
+        Rules:
+          - Id: KeepSixYears
+            Status: Enabled
+            Transitions: [{ StorageClass: GLACIER_IR, TransitionInDays: 90 }]
+            ExpirationInDays: 2192
+  TrailBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref TrailBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: CloudTrailAclCheck
+            Effect: Allow
+            Principal: { Service: cloudtrail.amazonaws.com }
+            Action: s3:GetBucketAcl
+            Resource: !GetAtt TrailBucket.Arn
+            Condition: { StringEquals: { "aws:SourceArn": !Sub "arn:aws:cloudtrail:${AWS::Region}:${AWS::AccountId}:trail/novacaris-audit" } }
+          - Sid: CloudTrailWrite
+            Effect: Allow
+            Principal: { Service: cloudtrail.amazonaws.com }
+            Action: s3:PutObject
+            Resource: !Sub "${TrailBucket.Arn}/AWSLogs/${AWS::AccountId}/*"
+            Condition:
+              StringEquals:
+                "s3:x-amz-acl": bucket-owner-full-control
+                "aws:SourceArn": !Sub "arn:aws:cloudtrail:${AWS::Region}:${AWS::AccountId}:trail/novacaris-audit"
+          - Sid: DenyNonTls
+            Effect: Deny
+            Principal: "*"
+            Action: "s3:*"
+            Resource: [!GetAtt TrailBucket.Arn, !Sub "${TrailBucket.Arn}/*"]
+            Condition: { Bool: { "aws:SecureTransport": "false" } }
+  AuditTrail:
+    Type: AWS::CloudTrail::Trail
+    DependsOn: TrailBucketPolicy
+    Properties:
+      TrailName: novacaris-audit
+      S3BucketName: !Ref TrailBucket
+      IsLogging: true
+      IsMultiRegionTrail: true
+      IncludeGlobalServiceEvents: true
+      EnableLogFileValidation: true
+  ThreatDetection:
+    Type: AWS::GuardDuty::Detector
+    Condition: CreateGuardDuty
+    Properties: { Enable: true }
+  MonthlyBudget:
+    Type: AWS::Budgets::Budget
+    Properties:
+      Budget:
+        BudgetName: novacaris-monthly
+        BudgetType: COST
+        TimeUnit: MONTHLY
+        BudgetLimit: { Amount: !Ref MonthlyBudgetUsd, Unit: USD }
+      NotificationsWithSubscribers:
+        - Notification: { NotificationType: ACTUAL, ComparisonOperator: GREATER_THAN, Threshold: 80, ThresholdType: PERCENTAGE }
+          Subscribers: [{ SubscriptionType: EMAIL, Address: !Ref AlertEmail }]
+        - Notification: { NotificationType: FORECASTED, ComparisonOperator: GREATER_THAN, Threshold: 100, ThresholdType: PERCENTAGE }
+          Subscribers: [{ SubscriptionType: EMAIL, Address: !Ref AlertEmail }]
+
+  # ---------- Database ----------
+  DatabaseSubnetGroup:
+    Type: AWS::RDS::DBSubnetGroup
+    Properties:
+      DBSubnetGroupDescription: NovaCaris private database subnets
+      SubnetIds: [!Ref PrivateSubnetA, !Ref PrivateSubnetB]
+  DatabaseParameters:
+    Type: AWS::RDS::DBParameterGroup
+    Properties:
+      Description: Force TLS for every connection
+      Family: postgres17
+      Parameters: { rds.force_ssl: "1" }
+  Database:
+    Type: AWS::RDS::DBInstance
+    DeletionPolicy: Snapshot
+    UpdateReplacePolicy: Snapshot
+    Properties:
+      Engine: postgres
+      EngineVersion: "17"
+      DBInstanceClass: db.t4g.micro
+      AllocatedStorage: "20"
+      StorageType: gp3
+      StorageEncrypted: true
+      KmsKeyId: !Ref DataKey
+      DBName: novacaris
+      MasterUsername: nova_admin
+      ManageMasterUserPassword: true
+      MasterUserSecret: { KmsKeyId: !Ref DataKey }
+      DBSubnetGroupName: !Ref DatabaseSubnetGroup
+      VPCSecurityGroups: [!Ref DatabaseSecurityGroup]
+      DBParameterGroupName: !Ref DatabaseParameters
+      PubliclyAccessible: false
+      MultiAZ: !If [MultiAz, true, false]
+      BackupRetentionPeriod: 14
+      CopyTagsToSnapshot: true
+      DeletionProtection: true
+      AutoMinorVersionUpgrade: true
+      EnableCloudwatchLogsExports: [postgresql]
+
+  # ---------- Sign-in (Cognito, MFA required) ----------
+  TenantClaimFunctionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement: [{ Effect: Allow, Principal: { Service: lambda.amazonaws.com }, Action: sts:AssumeRole }]
+      ManagedPolicyArns: [arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole]
+  # Copies the admin-assigned custom:tenant_id into the ACCESS token (Cognito does not include custom attributes there by default).
+  TenantClaimFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      Runtime: nodejs22.x
+      Handler: index.handler
+      Role: !GetAtt TenantClaimFunctionRole.Arn
+      Timeout: 5
+      Code:
+        ZipFile: |
+          exports.handler = async (event) => {
+            const tenant = event.request && event.request.userAttributes && event.request.userAttributes["custom:tenant_id"];
+            if (!tenant || !/^[0-9a-f-]{36}$/i.test(tenant)) throw new Error("TENANT_NOT_ASSIGNED");
+            event.response = { claimsAndScopeOverrideDetails: { accessTokenGeneration: { claimsToAddOrOverride: { "custom:tenant_id": tenant } } } };
+            return event;
+          };
+  UserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: novacaris-users
+      UserPoolTier: ESSENTIALS
+      MfaConfiguration: "ON"
+      EnabledMfas: [SOFTWARE_TOKEN_MFA]
+      UsernameAttributes: [email]
+      AutoVerifiedAttributes: [email]
+      AdminCreateUserConfig: { AllowAdminCreateUserOnly: true }
+      AccountRecoverySetting: { RecoveryMechanisms: [{ Name: verified_email, Priority: 1 }] }
+      Policies:
+        PasswordPolicy: { MinimumLength: 12, RequireLowercase: true, RequireUppercase: true, RequireNumbers: true, RequireSymbols: true, TemporaryPasswordValidityDays: 3 }
+      Schema:
+        - { Name: tenant_id, AttributeDataType: String, Mutable: true, StringAttributeConstraints: { MinLength: "36", MaxLength: "36" } }
+      LambdaConfig:
+        PreTokenGenerationConfig: { LambdaArn: !GetAtt TenantClaimFunction.Arn, LambdaVersion: V2_0 }
+      DeletionProtection: ACTIVE
+  TenantClaimInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref TenantClaimFunction
+      Principal: cognito-idp.amazonaws.com
+      SourceArn: !GetAtt UserPool.Arn
+  UserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      UserPoolId: !Ref UserPool
+      ClientName: novacaris-web
+      GenerateSecret: false
+      ExplicitAuthFlows: [ALLOW_USER_SRP_AUTH, ALLOW_REFRESH_TOKEN_AUTH]
+      PreventUserExistenceErrors: ENABLED
+      AccessTokenValidity: 60
+      IdTokenValidity: 60
+      RefreshTokenValidity: 12
+      TokenValidityUnits: { AccessToken: minutes, IdToken: minutes, RefreshToken: hours }
+      ReadAttributes: [email, email_verified, name, custom:tenant_id]
+      WriteAttributes: [name]   # users can never change their own tenant
+  AdministratorsGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties: { UserPoolId: !Ref UserPool, GroupName: nova-administrators, Precedence: 1 }
+  SupervisorsGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties: { UserPoolId: !Ref UserPool, GroupName: nova-supervisors, Precedence: 2 }
+  OwnersGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties: { UserPoolId: !Ref UserPool, GroupName: nova-owners, Precedence: 3 }
+  CliniciansGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties: { UserPoolId: !Ref UserPool, GroupName: nova-clinicians, Precedence: 4 }
+
+  # ---------- Secrets ----------
+  TwilioAuthToken:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Description: Twilio auth token for CareCall webhook signatures. Replace the placeholder; until then every webhook is rejected.
+      KmsKeyId: !Ref DataKey
+      GenerateSecretString: { PasswordLength: 40, ExcludePunctuation: true }
+
+  # ---------- App runtime (ECS Fargate behind HTTPS load balancer) ----------
+  ImageRepository:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: novacaris-runtime
+      ImageTagMutability: IMMUTABLE
+      ImageScanningConfiguration: { ScanOnPush: true }
+      EncryptionConfiguration: { EncryptionType: KMS, KmsKey: !GetAtt DataKey.Arn }
+  AppLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /novacaris/runtime
+      RetentionInDays: 400
+  Cluster:
+    Type: AWS::ECS::Cluster
+    Properties:
+      ClusterSettings: [{ Name: containerInsights, Value: enabled }]
+  TaskExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement: [{ Effect: Allow, Principal: { Service: ecs-tasks.amazonaws.com }, Action: sts:AssumeRole }]
+      ManagedPolicyArns: [arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy]
+      Policies:
+        - PolicyName: read-runtime-secrets
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: [!GetAtt Database.MasterUserSecret.SecretArn, !Ref TwilioAuthToken]
+              - Effect: Allow
+                Action: kms:Decrypt
+                Resource: !GetAtt DataKey.Arn
+  TaskRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement: [{ Effect: Allow, Principal: { Service: ecs-tasks.amazonaws.com }, Action: sts:AssumeRole }]
+      Policies:
+        - PolicyName: app-least-privilege
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: DocumentsBucketOnly
+                Effect: Allow
+                Action: [s3:GetObject, s3:PutObject]
+                Resource: !Sub "${DocumentsBucket.Arn}/*"
+              - Sid: UseDataKey
+                Effect: Allow
+                Action: [kms:Decrypt, kms:GenerateDataKey]
+                Resource: !GetAtt DataKey.Arn
+              - Sid: ScribeModel
+                Effect: Allow
+                Action: [bedrock:InvokeModel]
+                Resource:
+                  - "arn:aws:bedrock:*::foundation-model/*"
+                  - !Sub "arn:aws:bedrock:*:${AWS::AccountId}:inference-profile/*"
+  TaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: novacaris-runtime
+      RequiresCompatibilities: [FARGATE]
+      NetworkMode: awsvpc
+      Cpu: "512"
+      Memory: "1024"
+      RuntimePlatform: { OperatingSystemFamily: LINUX, CpuArchitecture: X86_64 }
+      ExecutionRoleArn: !GetAtt TaskExecutionRole.Arn
+      TaskRoleArn: !GetAtt TaskRole.Arn
+      ContainerDefinitions:
+        - Name: runtime
+          Image: !Ref AppImageUri
+          Essential: true
+          ReadonlyRootFilesystem: false
+          PortMappings: [{ ContainerPort: 8080, Protocol: tcp }]
+          LogConfiguration:
+            LogDriver: awslogs
+            Options: { awslogs-group: !Ref AppLogs, awslogs-region: !Ref AWS::Region, awslogs-stream-prefix: runtime }
+          Environment:
+            - { Name: PORT, Value: "8080" }
+            - { Name: HOST, Value: "0.0.0.0" }
+            - { Name: AWS_REGION, Value: !Ref AWS::Region }
+            - { Name: NOVA_ALLOWED_ORIGIN, Value: !Sub "https://${AppDomain}" }
+            - { Name: NOVA_PUBLIC_BASE_URL, Value: !Sub "https://${AppDomain}" }
+            - { Name: NOVA_SECURITY_ADAPTER_MODULE, Value: /app/builds/64-cognito-security-adapter/src/security-adapter.mjs }
+            - { Name: COGNITO_ISSUER, Value: !Sub "https://cognito-idp.${AWS::Region}.amazonaws.com/${UserPool}" }
+            - { Name: COGNITO_CLIENT_ID, Value: !Ref UserPoolClient }
+            - { Name: NOVA_COGNITO_GROUP_ADMIN, Value: nova-administrators }
+            - { Name: NOVA_COGNITO_GROUP_SUPERVISOR, Value: nova-supervisors }
+            - { Name: NOVA_COGNITO_GROUP_OWNER, Value: nova-owners }
+            - { Name: NOVA_COGNITO_GROUP_CLINICIAN, Value: nova-clinicians }
+            - { Name: DB_HOST, Value: !GetAtt Database.Endpoint.Address }
+            - { Name: DB_PORT, Value: !GetAtt Database.Endpoint.Port }
+            - { Name: DB_NAME, Value: novacaris }
+            - { Name: NOVA_DATABASE_SSL, Value: "true" }
+            - { Name: NOVA_DATABASE_SSL_CA_FILE, Value: /app/certs/rds-global-bundle.pem }
+            - { Name: NOVA_BEDROCK_MODEL_ID, Value: !If [HasScribe, !Ref BedrockModelId, ""] }
+            - { Name: NOVA_CARECALL_LINES, Value: !Ref CareCallLinesJson }
+          Secrets:
+            - { Name: DB_USERNAME, ValueFrom: !Sub "${Database.MasterUserSecret.SecretArn}:username::" }
+            - { Name: DB_PASSWORD, ValueFrom: !Sub "${Database.MasterUserSecret.SecretArn}:password::" }
+            - { Name: TWILIO_AUTH_TOKEN, ValueFrom: !Ref TwilioAuthToken }
+  LoadBalancer:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Properties:
+      Scheme: internet-facing
+      Type: application
+      Subnets: [!Ref PublicSubnetA, !Ref PublicSubnetB]
+      SecurityGroups: [!Ref LoadBalancerSecurityGroup]
+      LoadBalancerAttributes:
+        - { Key: routing.http.drop_invalid_header_fields.enabled, Value: "true" }
+        - { Key: deletion_protection.enabled, Value: "true" }
+  TargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      VpcId: !Ref Vpc
+      TargetType: ip
+      Protocol: HTTP
+      Port: 8080
+      HealthCheckPath: /healthz
+      HealthCheckIntervalSeconds: 15
+      HealthyThresholdCount: 2
+      TargetGroupAttributes: [{ Key: deregistration_delay.timeout_seconds, Value: "20" }]
+  HttpsListener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref LoadBalancer
+      Port: 443
+      Protocol: HTTPS
+      SslPolicy: ELBSecurityPolicy-TLS13-1-2-2021-06
+      Certificates: [{ CertificateArn: !Ref CertificateArn }]
+      DefaultActions: [{ Type: forward, TargetGroupArn: !Ref TargetGroup }]
+  HttpRedirectListener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref LoadBalancer
+      Port: 80
+      Protocol: HTTP
+      DefaultActions:
+        - Type: redirect
+          RedirectConfig: { Protocol: HTTPS, Port: "443", StatusCode: HTTP_301 }
+  Service:
+    Type: AWS::ECS::Service
+    DependsOn: HttpsListener
+    Properties:
+      Cluster: !Ref Cluster
+      TaskDefinition: !Ref TaskDefinition
+      LaunchType: FARGATE
+      DesiredCount: !Ref DesiredCount
+      HealthCheckGracePeriodSeconds: 60
+      DeploymentConfiguration:
+        DeploymentCircuitBreaker: { Enable: true, Rollback: true }
+        MinimumHealthyPercent: 100
+        MaximumPercent: 200
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          # Public subnets with a public IP avoid a ~$32/month NAT gateway; the security group still only admits the load balancer.
+          AssignPublicIp: ENABLED
+          Subnets: [!Ref PublicSubnetA, !Ref PublicSubnetB]
+          SecurityGroups: [!Ref AppSecurityGroup]
+      LoadBalancers: [{ ContainerName: runtime, ContainerPort: 8080, TargetGroupArn: !Ref TargetGroup }]
+
+Outputs:
+  LoadBalancerDns:
+    Description: Point AppDomain (CNAME) at this.
+    Value: !GetAtt LoadBalancer.DNSName
+  ImageRepositoryUri:
+    Value: !GetAtt ImageRepository.RepositoryUri
+  UserPoolId:
+    Value: !Ref UserPool
+  UserPoolClientId:
+    Value: !Ref UserPoolClient
+  DocumentsBucketName:
+    Value: !Ref DocumentsBucket
+  DatabaseEndpoint:
+    Value: !GetAtt Database.Endpoint.Address
+  TwilioSecretArn:
+    Value: !Ref TwilioAuthToken
+  ClusterName:
+    Value: !Ref Cluster
+  ServiceName:
+    Value: !GetAtt Service.Name
+  TaskDefinitionArn:
+    Value: !Ref TaskDefinition
+  MigrationNetwork:
+    Description: Subnet and security group for the one-off migration task.
+    Value: !Sub "subnets=${PublicSubnetA},${PublicSubnetB} securityGroup=${AppSecurityGroup}"

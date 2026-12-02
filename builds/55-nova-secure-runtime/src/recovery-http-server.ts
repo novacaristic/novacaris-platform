@@ -9,6 +9,9 @@ const MAX_BODY_BYTES = 64 * 1024;
 export interface RecoveryRuntimeOptions {
   api: RecoveryOperationsApi;
   workspaceApi?: { handle(request: ApiRequest): Promise<ApiResponse> };
+  scribeApi?: { handle(request: ApiRequest): Promise<ApiResponse> };
+  /** Signed third-party webhooks (e.g. Twilio). Bypass the browser Origin check; the handler MUST verify signatures. */
+  webhooks?: { handle(request: { method: string; path: string; rawBody: string; headers: Record<string, string | undefined> }): Promise<{ status: number; body: string; contentType: string }> };
   uiPath?: string;
   allowedOrigin?: string;
   serviceName?: string;
@@ -22,6 +25,21 @@ function send(response: ServerResponse, status: number, body: unknown, contentTy
   response.setHeader("Referrer-Policy", "no-referrer");
   response.setHeader("Content-Security-Policy", "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
   response.end(typeof body === "string" ? body : JSON.stringify(body));
+}
+const MAX_WEBHOOK_BYTES = 16 * 1024;
+function readRawBody(request: IncomingMessage, limit: number): Promise<string> {
+  return new Promise((resolveBody, reject) => {
+    let raw = "";
+    let bytes = 0;
+    request.setEncoding("utf8");
+    request.on("data", (chunk: string) => {
+      bytes += Buffer.byteLength(chunk, "utf8");
+      if (bytes > limit) { reject(Object.assign(new Error("REQUEST_BODY_TOO_LARGE"), { statusCode: 413 })); request.destroy(); return; }
+      raw += chunk;
+    });
+    request.on("end", () => resolveBody(raw));
+    request.on("error", reject);
+  });
 }
 function readBody(request: IncomingMessage): Promise<unknown> {
   return new Promise((resolveBody, reject) => {
@@ -68,6 +86,15 @@ export function createRecoveryHttpServer(options: RecoveryRuntimeOptions): Serve
         send(response, 200, html, "text/html; charset=utf-8");
         return;
       }
+      if (url.pathname.startsWith("/webhooks/") && options.webhooks) {
+        if (method !== "POST") { response.setHeader("Allow", "POST"); send(response, 405, { error: "METHOD_NOT_ALLOWED" }); return; }
+        if (!(request.headers["content-type"] ?? "").toLowerCase().startsWith("application/x-www-form-urlencoded")) { send(response, 415, { error: "FORM_CONTENT_TYPE_REQUIRED" }); return; }
+        const rawBody = await readRawBody(request, MAX_WEBHOOK_BYTES);
+        const headers = Object.fromEntries(Object.entries(request.headers).map(([key, value]) => [key, Array.isArray(value) ? value.join(",") : value]));
+        const result = await options.webhooks.handle({ method, path: url.pathname, rawBody, headers });
+        send(response, result.status, result.body, result.contentType);
+        return;
+      }
       if (!url.pathname.startsWith("/api/")) { send(response, 404, { error: "ROUTE_NOT_FOUND" }); return; }
       if (!["GET", "POST"].includes(method)) {
         response.setHeader("Allow", "GET, POST");
@@ -89,7 +116,9 @@ export function createRecoveryHttpServer(options: RecoveryRuntimeOptions): Serve
       const apiRequest: ApiRequest = { method, path: url.pathname, query, body, headers: Object.fromEntries(Object.entries(request.headers).map(([key, value]) => [key, Array.isArray(value) ? value.join(",") : value])) };
       const result: ApiResponse = url.pathname.startsWith("/api/workspace") && options.workspaceApi
         ? await options.workspaceApi.handle(apiRequest)
-        : await options.api.handle(apiRequest);
+        : url.pathname.startsWith("/api/scribe") && options.scribeApi
+          ? await options.scribeApi.handle(apiRequest)
+          : await options.api.handle(apiRequest);
       send(response, result.status, result.body);
     } catch (error) {
       const statusCode = typeof error === "object" && error !== null && "statusCode" in error && typeof error.statusCode === "number" ? error.statusCode : 500;

@@ -1,4 +1,5 @@
 import { createPublicKey, verify as verifySignature } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { Pool } from "pg";
 
 const issuer = process.env.COGNITO_ISSUER?.trim();
@@ -67,15 +68,20 @@ function permissions(claims) {
   return typeof value === "string" ? value.split(",").map(v => v.trim()).filter(Boolean) : [];
 }
 const roleCapabilities = {
-  clinician: new Set(["workspace.note.create","workspace.note.check","workspace.note.submit"]),
-  supervisor: new Set(["workspace.note.create","workspace.note.check","workspace.note.submit","workspace.note.approve","workspace.note.request_changes"]),
-  administrator: new Set(["workspace.note.create","workspace.note.check","workspace.note.submit","workspace.note.approve","workspace.note.request_changes","recovery.read","recovery.escalation.open","recovery.escalation.acknowledge","recovery.escalation.assign","recovery.escalation.resolve","recovery.execution.review","agent.manage","agent.delegate"]),
-  owner: new Set(["workspace.note.create","workspace.note.check","workspace.note.submit","agent.manage","agent.delegate"]),
+  clinician: new Set(["workspace.note.create","workspace.note.scribe","workspace.note.check","workspace.note.submit"]),
+  supervisor: new Set(["workspace.note.create","workspace.note.scribe","workspace.note.check","workspace.note.submit","workspace.note.approve","workspace.note.request_changes"]),
+  administrator: new Set(["workspace.note.create","workspace.note.scribe","workspace.note.check","workspace.note.submit","workspace.note.approve","workspace.note.request_changes","recovery.read","recovery.escalation.open","recovery.escalation.acknowledge","recovery.escalation.assign","recovery.escalation.resolve","recovery.execution.review","agent.manage","agent.delegate"]),
+  owner: new Set(["workspace.note.create","workspace.note.scribe","workspace.note.check","workspace.note.submit","agent.manage","agent.delegate"]),
   agent: new Set([])
 };
+function databaseSsl() {
+  if (process.env.NOVA_DATABASE_SSL !== "true") return undefined;
+  const caFile = process.env.NOVA_DATABASE_SSL_CA_FILE?.trim();
+  return caFile ? { rejectUnauthorized: true, ca: readFileSync(caFile, "utf8") } : { rejectUnauthorized: true };
+}
 function auditPoolInstance() {
   if (auditPool) return auditPool;
-  auditPool = new Pool({ connectionString: required(process.env.DATABASE_URL, "DATABASE_URL"), max: 3, connectionTimeoutMillis: 3000, idleTimeoutMillis: 10000, ssl: process.env.NOVA_DATABASE_SSL === "true" ? { rejectUnauthorized: true } : undefined });
+  auditPool = new Pool({ connectionString: required(process.env.DATABASE_URL, "DATABASE_URL"), max: 3, connectionTimeoutMillis: 3000, idleTimeoutMillis: 10000, ssl: databaseSsl() });
   auditPool.on("error", () => {});
   return auditPool;
 }

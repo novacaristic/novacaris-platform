@@ -10,6 +10,12 @@ import { checkDatabaseReadiness, validateRuntimeConfiguration } from "../../../b
 import { ClientCaseWorkspace, type WorkspaceContext } from "../../../builds/61-nova-client-case-workspace/src/client-case-workspace";
 import { PostgresWorkspaceStore } from "../../../builds/62-nova-durable-workspace/src/postgres-workspace-store";
 import { WorkspaceApi } from "../../../builds/62-nova-durable-workspace/src/workspace-api";
+import { databaseSslFromEnvironment, databaseUrlFromEnvironment } from "./database-config";
+import { NovaClerkScribe } from "../../../builds/65-novaclerk-bedrock-scribe/src/scribe";
+import { BedrockScribeModelClient } from "../../../builds/65-novaclerk-bedrock-scribe/src/bedrock-model-client";
+import { ScribeApi } from "../../../builds/65-novaclerk-bedrock-scribe/src/scribe-api";
+import { CareCallWebhooks, parseCareCallLines } from "../../../builds/66-carecall-twilio-voice/src/carecall";
+import { PostgresCareCallStore } from "../../../builds/66-carecall-twilio-voice/src/postgres-carecall-store";
 
 interface HostSecurityAdapter {
   resolveContext: AuthenticatedContextResolver;
@@ -22,6 +28,8 @@ function requiredEnv(name: string): string {
   return value;
 }
 async function main(): Promise<void> {
+  const derivedUrl = databaseUrlFromEnvironment(process.env);
+  if (derivedUrl) process.env.DATABASE_URL = derivedUrl; // the security adapter's audit pool reads DATABASE_URL too
   const databaseUrl = requiredEnv("DATABASE_URL");
   const securityModulePath = requiredEnv("NOVA_SECURITY_ADAPTER_MODULE");
   const allowedOrigin = requiredEnv("NOVA_ALLOWED_ORIGIN");
@@ -33,7 +41,7 @@ async function main(): Promise<void> {
   if (typeof security.resolveContext !== "function" || typeof security.authorize !== "function") {
     throw new Error("STARTUP_BLOCKED_SECURITY_ADAPTER_CONTRACT");
   }
-  const pool = new Pool({ connectionString: databaseUrl, max: Number(process.env.DB_POOL_MAX ?? "10"), connectionTimeoutMillis: 5000, idleTimeoutMillis: 30000 });
+  const pool = new Pool({ connectionString: databaseUrl, max: Number(process.env.DB_POOL_MAX ?? "10"), connectionTimeoutMillis: 5000, idleTimeoutMillis: 30000, ssl: databaseSslFromEnvironment(process.env) });
   pool.on("error", error => process.stderr.write(`postgres_pool_error: ${error.message}\n`));
   const authorize = security.authorize as HostSecurityAdapter["authorize"];
   const operators = new RecoveryOperatorConsole(pool, (context, action) => authorize(context, action));
@@ -41,12 +49,29 @@ async function main(): Promise<void> {
   const api = new RecoveryOperationsApi(security.resolveContext as AuthenticatedContextResolver, operators, escalations);
   const readiness = { check: () => checkDatabaseReadiness(async () => { await pool.query("SELECT 1"); }) };
   let workspaceApi: WorkspaceApi | undefined;
+  let scribeApi: ScribeApi | undefined;
   if (typeof security.resolveWorkspaceContext === "function") {
     const workspaceStore = new PostgresWorkspaceStore(pool);
-    const workspace = new ClientCaseWorkspace(workspaceStore, (context, action) => authorize(context as unknown as RequestContext, action));
+    const policy = (context: WorkspaceContext, action: string) => authorize(context as unknown as RequestContext, action);
+    const workspace = new ClientCaseWorkspace(workspaceStore, policy);
     workspaceApi = new WorkspaceApi(security.resolveWorkspaceContext, workspace, (tenantId, noteId) => workspaceStore.listAudit(tenantId, noteId));
+    // NovaClerk scribe is enabled only when a Bedrock model is configured.
+    const modelId = process.env.NOVA_BEDROCK_MODEL_ID?.trim();
+    if (modelId) {
+      const model = new BedrockScribeModelClient({ modelId, region: requiredEnv("AWS_REGION") });
+      scribeApi = new ScribeApi(security.resolveWorkspaceContext, new NovaClerkScribe(model, workspace, policy));
+    }
   }
-  const server = createRecoveryHttpServer({ api, workspaceApi, readiness, allowedOrigin });
+  // CareCall is enabled only when a Twilio auth token is configured.
+  const twilioToken = process.env.TWILIO_AUTH_TOKEN?.trim();
+  const webhooks = twilioToken ? new CareCallWebhooks({
+    authToken: twilioToken,
+    publicBaseUrl: requiredEnv("NOVA_PUBLIC_BASE_URL"),
+    lines: parseCareCallLines(process.env.NOVA_CARECALL_LINES),
+    store: new PostgresCareCallStore(pool),
+  }) : undefined;
+  const server = createRecoveryHttpServer({ api, workspaceApi, scribeApi, webhooks, readiness, allowedOrigin });
+  process.stdout.write(`nova_runtime_features scribe=${Boolean(scribeApi)} carecall=${Boolean(webhooks)}\n`);
   server.listen(port, process.env.HOST ?? "0.0.0.0", () => process.stdout.write(`nova_recovery_runtime_listening port=${port}\n`));
   const shutdown = (signal: string) => {
     process.stdout.write(`nova_recovery_runtime_shutdown signal=${signal}\n`);
